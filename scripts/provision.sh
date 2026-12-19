@@ -585,7 +585,7 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
       fi
       if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}$ ]]; then
         # Only the key-type label is shown, never raw input: a wrong paste may be another secret.
-        if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-([a-z0-9]{1,8}) ]]; then
+        if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-([a-z]{1,8}[0-9]{0,3})- ]]; then
           warn "That doesn't look like a whole Anthropic API key (type '${BASH_REMATCH[1]}', length ${#ANTHROPIC_KEY})."
         else
           warn "That doesn't start with sk-ant- (length ${#ANTHROPIC_KEY})."
