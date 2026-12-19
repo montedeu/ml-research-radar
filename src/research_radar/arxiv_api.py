@@ -8,7 +8,8 @@ import re
 import time
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Iterator
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 
 import httpx
 from pydantic import BaseModel
@@ -22,6 +23,11 @@ REQUEST_TIMEOUT_SECONDS = 60
 # A page that fails, or comes back empty although more results exist (the API does this
 # under load), is asked for again after a growing pause.
 ATTEMPTS = 5
+# A 429 means arXiv limits the address the job calls from; a minute and a half of short
+# pauses is not enough for that (#77). The server's Retry-After wins, up to a cap; without
+# it the n-th 429 waits the n-th of these pauses.
+RATE_LIMIT_PAUSES_SECONDS = (60.0, 120.0, 240.0, 480.0)
+RETRY_AFTER_CAP_SECONDS = 600.0
 PAGE_SIZE = 200
 
 NAMESPACES = {
@@ -48,6 +54,38 @@ class Paper(BaseModel):
 class Page(BaseModel):
     total: int
     papers: list[Paper]
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """Seconds the server asks to wait: Retry-After as seconds or as an HTTP date.
+
+    A date counts from the answer's own Date header (the server's clock), or from this
+    machine's clock without one. None when the header is missing or unreadable.
+    """
+    value = response.headers.get("Retry-After", "").strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return float(value)
+    when = _http_date(value)
+    if when is None:
+        return None
+    now = _http_date(response.headers.get("Date", "")) or datetime.now(UTC)
+    return (when - now).total_seconds()
+
+
+def _http_date(value: str) -> datetime | None:
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def _rate_limit_pause(response: httpx.Response, rate_limits: int) -> float:
+    """The pause after the rate_limits-th 429 of a page: never under arXiv's three seconds."""
+    asked = _retry_after(response)
+    if asked is None:
+        return RATE_LIMIT_PAUSES_SECONDS[min(rate_limits, len(RATE_LIMIT_PAUSES_SECONDS)) - 1]
+    return max(SECONDS_BETWEEN_REQUESTS, min(asked, RETRY_AFTER_CAP_SECONDS))
 
 
 class ArxivUnavailable(RuntimeError):
@@ -125,12 +163,17 @@ class ArxivClient:
         }
         problem = ""
         zero_results_seen = False
+        rate_limits = 0
         for attempt in range(1, ATTEMPTS + 1):
+            pause = SECONDS_BETWEEN_REQUESTS * 2**attempt
             try:
                 page = parse_feed(self._get(params))
             except (httpx.HTTPError, ElementTree.ParseError) as error:
                 problem = f"{type(error).__name__}: {error}"
                 zero_results_seen = False
+                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
+                    rate_limits += 1
+                    pause = _rate_limit_pause(error.response, rate_limits)
             else:
                 if page.papers or start >= page.total > 0:
                     return page
@@ -145,7 +188,7 @@ class ArxivClient:
                     zero_results_seen = False
                 problem = f"empty page at {start} of {page.total}"
             if attempt < ATTEMPTS:
-                self._sleep(SECONDS_BETWEEN_REQUESTS * 2**attempt)
+                self._sleep(pause)
         raise ArxivUnavailable(f"{query!r} from {start}: {problem} ({ATTEMPTS} attempts)")
 
     def _pages(self, query: str, sort_by: str, order: str) -> Iterator[Paper]:
