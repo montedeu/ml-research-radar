@@ -576,13 +576,14 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
       fi
       # Key types carry their own prefix (sk-ant-api…, sk-ant-usr…, …); the API call below is the
       # real check. Admin keys and OAuth access tokens can't serve the job, so they are turned away.
-      if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-(admin|oat) ]]; then
+      if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-(admin|oat)[0-9]*- ]]; then
         warn "That is an Admin key or an OAuth access token; the job needs an API key; try again."
         continue
       fi
       if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}$ ]]; then
-        warn "That doesn't look like an Anthropic API key (sk-ant-…): a shortened copy, or a stray"
-        warn "character from the paste; try again."
+        # The first ten characters name the key type and hold none of its secret part.
+        warn "That doesn't look like an Anthropic API key (sk-ant-…); it starts $(printf '%q' "${ANTHROPIC_KEY:0:10}")."
+        warn "A shortened copy, a stray character from the paste, or a key type this check doesn't know; try again."
         continue
       fi
       KEY_SHA=$(printf '%s' "$ANTHROPIC_KEY" | sha256sum | cut -d' ' -f1)
@@ -590,14 +591,25 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
         warn "That is the extraction key again: the agent needs a key of its own; try again."
         continue
       fi
-      # Listing models is free; the key goes in a header read from stdin, not on the command line.
+      # Counting tokens is free and goes through the Messages path with the job's own model
+      # (settings.EXTRACTION_MODEL), sent the way the job sends it: no workspace header. The key
+      # goes in a header read from stdin, not on the command line.
       CODE=$(printf 'x-api-key: %s\r\n' "$ANTHROPIC_KEY" | curl -sS -o /dev/null -w '%{http_code}' \
-               -H @- -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models || true)
+               -H @- -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+               -d '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"ping"}]}' \
+               https://api.anthropic.com/v1/messages/count_tokens || true)
       [[ "$CODE" == 200 ]] && break
-      warn "The Anthropic API answered $CODE to this key (200 expected)."
-      [[ "$CODE" == 400 ]] &&
-        warn "A 400 can mean an organization-scoped key, which needs a workspace header: scope it to one workspace."
-      confirm "Store it anyway?" && break
+      case "$CODE" in
+        000|429|5??)
+          # No verdict on the key itself: the network or the API is in the way.
+          warn "The Anthropic API couldn't check this key (answer: $CODE)."
+          confirm "Store it unchecked?" && break
+          continue ;;
+        400) warn "The API refused this key for the job (400). An organization-scoped key needs a workspace"
+             warn "header the job doesn't send: create a key scoped to one workspace; try again." ;;
+        401) warn "The API rejected this key (401): expired, deleted or mistyped; try again." ;;
+        *)   warn "The API refused this key for the job ($CODE, 200 expected); try again." ;;
+      esac
     done
   fi
   if (( ! SKIP_KEY )); then
