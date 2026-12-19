@@ -28,9 +28,10 @@ ATTEMPTS = 5
 # it the n-th 429 waits the n-th of these pauses.
 RATE_LIMIT_PAUSES_SECONDS = (60.0, 120.0, 240.0, 480.0)
 RETRY_AFTER_CAP_SECONDS = 600.0
-# All 429 waits of one run (one client) together: the daily job shares 60 minutes with
-# extraction, and a run cut off by the platform logs no cause. Giving up early loses no
-# paper: collection resumes from its mark the next day (#80).
+# All 429 waits of one client together, and collect.py builds one client per run (all its
+# slices share it). Only 429 waits are long: other retries of a page sleep 90 s at most.
+# The daily job shares 60 minutes with extraction, and a run cut off by the platform logs
+# no cause; giving up early loses no paper, collection resumes from its mark (#80).
 RATE_LIMIT_BUDGET_SECONDS = 1200.0
 PAGE_SIZE = 200
 
