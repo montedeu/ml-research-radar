@@ -559,6 +559,9 @@ step "Paste each key at the hidden prompt below."
 note "Enter on an empty prompt skips that key; run this stage again to add it later."
 open_url "https://platform.claude.com/keys/api-keys"
 FIRST_KEY_SHA=""
+# The key is checked with the model the job uses (and the agent, both Haiku per CLAUDE.md).
+CHECK_MODEL=$(sed -n 's/^EXTRACTION_MODEL = "\([^"]*\)"$/\1/p' src/research_radar/settings.py)
+[[ -n "$CHECK_MODEL" ]] || { warn "EXTRACTION_MODEL not found in settings.py; checking keys with claude-haiku-5-5."; CHECK_MODEL=claude-haiku-5-5; }
 for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
   SKIP_KEY=0
   REPLACING=0
@@ -581,8 +584,12 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
         continue
       fi
       if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}$ ]]; then
-        # The first ten characters name the key type and hold none of its secret part.
-        warn "That doesn't look like an Anthropic API key (sk-ant-…); it starts $(printf '%q' "${ANTHROPIC_KEY:0:10}")."
+        # Only the key-type label is shown, never raw input: a wrong paste may be another secret.
+        if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-([a-z0-9]{1,8}) ]]; then
+          warn "That doesn't look like a whole Anthropic API key (type '${BASH_REMATCH[1]}', length ${#ANTHROPIC_KEY})."
+        else
+          warn "That doesn't start with sk-ant- (length ${#ANTHROPIC_KEY})."
+        fi
         warn "A shortened copy, a stray character from the paste, or a key type this check doesn't know; try again."
         continue
       fi
@@ -591,25 +598,25 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
         warn "That is the extraction key again: the agent needs a key of its own; try again."
         continue
       fi
-      # Counting tokens is free and goes through the Messages path with the job's own model
-      # (settings.EXTRACTION_MODEL), sent the way the job sends it: no workspace header. The key
-      # goes in a header read from stdin, not on the command line.
-      CODE=$(printf 'x-api-key: %s\r\n' "$ANTHROPIC_KEY" | curl -sS -o /dev/null -w '%{http_code}' \
-               -H @- -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
-               -d '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"ping"}]}' \
-               https://api.anthropic.com/v1/messages/count_tokens || true)
+      # Counting tokens is free and goes through the Messages path with the job's own model,
+      # sent the way the job sends it: no workspace header. The key goes in a header read from
+      # stdin, not on the command line; the answer body holds no key and is shown on failure.
+      ANSWER=$(printf 'x-api-key: %s\r\n' "$ANTHROPIC_KEY" | curl -sS -w '\n%{http_code}' \
+                 -H @- -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+                 -d "{\"model\":\"$CHECK_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" \
+                 https://api.anthropic.com/v1/messages/count_tokens 2>/dev/null || true)
+      CODE=${ANSWER##*$'\n'}
       [[ "$CODE" == 200 ]] && break
-      case "$CODE" in
-        000|429|5??)
-          # No verdict on the key itself: the network or the API is in the way.
-          warn "The Anthropic API couldn't check this key (answer: $CODE)."
-          confirm "Store it unchecked?" && break
-          continue ;;
-        400) warn "The API refused this key for the job (400). An organization-scoped key needs a workspace"
-             warn "header the job doesn't send: create a key scoped to one workspace; try again." ;;
-        401) warn "The API rejected this key (401): expired, deleted or mistyped; try again." ;;
-        *)   warn "The API refused this key for the job ($CODE, 200 expected); try again." ;;
-      esac
+      if [[ "$CODE" == 401 ]]; then
+        warn "The API rejected this key (401): expired, deleted or mistyped; try again."
+        continue
+      fi
+      # Any other answer may come from the network, the model or the request rather than the key.
+      MESSAGE=$(sed -n 's/.*"message" *: *"\([^"]*\)".*/\1/p' <<<"${ANSWER%$'\n'*}" | head -1)
+      warn "The Anthropic API answered $CODE${MESSAGE:+: $MESSAGE}"
+      [[ "$CODE" == 400 && "$MESSAGE" == *orkspace* ]] &&
+        warn "The job sends no workspace header: create a key scoped to one workspace."
+      confirm "Store it unchecked?" && break
     done
   fi
   if (( ! SKIP_KEY )); then
@@ -621,7 +628,7 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
         note "Sent batches are read with a key of their workspace: create the new key in the same one, and delete the old after 'radar daily' has collected them."
     fi
   fi
-  unset ANTHROPIC_KEY KEY_SHA
+  unset ANTHROPIC_KEY KEY_SHA ANSWER MESSAGE
   if has_secret "$ANTHROPIC_SECRET"; then
     run gcloud secrets add-iam-policy-binding "$ANTHROPIC_SECRET" --project="$GCP_PROJECT_ID" \
       --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
@@ -629,7 +636,7 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
     warn "$ANTHROPIC_SECRET holds no key: the collect job's deploy fails until it does."
   fi
 done
-unset FIRST_KEY_SHA
+unset FIRST_KEY_SHA CHECK_MODEL
 pause
 
 # ── 12 ────────────────────────────────────────────────────────────────────
