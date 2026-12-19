@@ -28,6 +28,11 @@ ATTEMPTS = 5
 # it the n-th 429 waits the n-th of these pauses.
 RATE_LIMIT_PAUSES_SECONDS = (60.0, 120.0, 240.0, 480.0)
 RETRY_AFTER_CAP_SECONDS = 600.0
+# All 429 waits of one client together, and collect.py builds one client per run (all its
+# slices share it). Only 429 waits are long: other retries of a page sleep 90 s at most.
+# The daily job shares 60 minutes with extraction, and a run cut off by the platform logs
+# no cause; giving up early loses no paper, collection resumes from its mark (#80).
+RATE_LIMIT_BUDGET_SECONDS = 1200.0
 PAGE_SIZE = 200
 
 NAMESPACES = {
@@ -141,6 +146,7 @@ class ArxivClient:
         self._clock = clock
         self._last_request_at: float | None = None
         self.requests = 0
+        self.rate_limit_waited = 0.0
 
     def _get(self, params: dict[str, str | int]) -> str:
         if self._last_request_at is not None:
@@ -152,6 +158,15 @@ class ArxivClient:
         response = self._http.get(API_URL, params=params)
         response.raise_for_status()
         return response.text
+
+    def _spend_rate_limit_budget(self, pause: float, problem: str) -> None:
+        """Books a 429 pause against the run's budget, or gives up if it doesn't fit."""
+        if self.rate_limit_waited + pause > RATE_LIMIT_BUDGET_SECONDS:
+            raise ArxivUnavailable(
+                f"{problem}; 429 waits would pass the run budget of "
+                f"{RATE_LIMIT_BUDGET_SECONDS:.0f} s ({self.rate_limit_waited:.0f} s spent)"
+            )
+        self.rate_limit_waited += pause
 
     def _page(self, query: str, sort_by: str, order: str, start: int) -> Page:
         params = {
@@ -174,6 +189,8 @@ class ArxivClient:
                 if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
                     rate_limits += 1
                     pause = _rate_limit_pause(error.response, rate_limits)
+                    if attempt < ATTEMPTS:
+                        self._spend_rate_limit_budget(pause, f"{query!r} from {start}: {problem}")
             else:
                 if page.papers or start >= page.total > 0:
                     return page
