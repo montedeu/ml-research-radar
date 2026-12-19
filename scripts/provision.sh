@@ -552,9 +552,12 @@ say "deploy.yml hands '$EXTRACTION_KEY_SECRET' to the collect job as ANTHROPIC_A
 say "'$AGENT_KEY_SECRET' is kept for the agent and given to no job yet."
 step "Billing: prepaid credit on the account, auto-reload off (ceilings in CLAUDE.md)."
 step "If the console offers spend limits per workspace: a workspace per key, limits \$20 and \$5."
-step "API Keys → Create Key, once for each. Paste each key at the hidden prompt below."
+step "API keys → Create key, once for each. Linked account: a service account (it outlives any person's"
+step "  access); scope: one workspace (the job sends no workspace header); expiration: Never — the secret"
+step "  is rotated here, and an expired key stops the job without notice."
+step "Paste each key at the hidden prompt below."
 note "Enter on an empty prompt skips that key; run this stage again to add it later."
-open_url "https://console.anthropic.com/settings/keys"
+open_url "https://platform.claude.com/keys/api-keys"
 FIRST_KEY_SHA=""
 for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
   SKIP_KEY=0
@@ -571,8 +574,15 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
         SKIP_KEY=1
         break
       fi
-      if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-api[0-9]+-[A-Za-z0-9_-]{20,}$ ]]; then
-        warn "That doesn't look like an Anthropic API key (sk-ant-api…); try again."
+      # Key types carry their own prefix (sk-ant-api…, sk-ant-usr…, …); the API call below is the
+      # real check. Admin keys and OAuth access tokens can't serve the job, so they are turned away.
+      if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-(admin|oat) ]]; then
+        warn "That is an Admin key or an OAuth access token; the job needs an API key; try again."
+        continue
+      fi
+      if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}$ ]]; then
+        warn "That doesn't look like an Anthropic API key (sk-ant-…): a shortened copy, or a stray"
+        warn "character from the paste; try again."
         continue
       fi
       KEY_SHA=$(printf '%s' "$ANTHROPIC_KEY" | sha256sum | cut -d' ' -f1)
@@ -585,6 +595,8 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
                -H @- -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models || true)
       [[ "$CODE" == 200 ]] && break
       warn "The Anthropic API answered $CODE to this key (200 expected)."
+      [[ "$CODE" == 400 ]] &&
+        warn "A 400 can mean an organization-scoped key, which needs a workspace header: scope it to one workspace."
       confirm "Store it anyway?" && break
     done
   fi
