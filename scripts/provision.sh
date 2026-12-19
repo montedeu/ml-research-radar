@@ -588,7 +588,7 @@ for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
         if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-([a-z]{1,8}[0-9]{0,3})- ]]; then
           warn "That doesn't look like a whole Anthropic API key (type '${BASH_REMATCH[1]}', length ${#ANTHROPIC_KEY})."
         else
-          warn "That doesn't start with sk-ant- (length ${#ANTHROPIC_KEY})."
+          warn "That doesn't look like an Anthropic API key (length ${#ANTHROPIC_KEY})."
         fi
         warn "A shortened copy, a stray character from the paste, or a key type this check doesn't know; try again."
         continue
