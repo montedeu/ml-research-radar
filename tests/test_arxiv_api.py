@@ -204,6 +204,39 @@ def test_rate_limit_retry_after_as_http_date():
     assert pause_before_second_request(recorder) >= 120
 
 
+def test_retry_after_date_without_date_header_counts_from_this_clock():
+    # Far in the future from any clock: the wait is the cap.
+    recorder = Recorder(
+        [rate_limited(**{"Retry-After": "Fri, 01 Jan 2100 00:00:00 GMT"}), feed_with_total(4)]
+    )
+
+    assert len(list(recorder.client().latest_updated("cs.CL"))) == 4
+    assert recorder.slept == [RETRY_AFTER_CAP_SECONDS]
+
+
+def test_retry_after_date_without_a_zone_is_utc():
+    answer = rate_limited(
+        **{
+            "Date": "Mon, 21 Dec 2026 05:00:00 GMT",
+            "Retry-After": "Mon, 21 Dec 2026 05:02:00 -0000",
+        }
+    )
+    recorder = Recorder([answer, feed_with_total(4)])
+
+    assert len(list(recorder.client().latest_updated("cs.CL"))) == 4
+    assert recorder.slept == [120.0]
+
+
+@pytest.mark.parametrize("value", [b"\xb2", b"1.5", b"-5"])
+def test_odd_retry_after_falls_back_to_the_rate_limit_pauses(value):
+    # Header bytes as they come off the wire: 0xB2 decodes to "²", which str.isdigit accepts.
+    answer = httpx.Response(429, headers=[(b"Retry-After", value)])
+    recorder = Recorder([answer, feed_with_total(4)])
+
+    assert len(list(recorder.client().latest_updated("cs.CL"))) == 4
+    assert recorder.slept == [RATE_LIMIT_PAUSES_SECONDS[0]]
+
+
 def test_rate_limit_without_retry_after_waits_longer_than_other_failures():
     recorder = Recorder([429, feed_with_total(4)])
 

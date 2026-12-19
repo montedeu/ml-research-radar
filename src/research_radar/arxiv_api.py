@@ -63,7 +63,7 @@ def _retry_after(response: httpx.Response) -> float | None:
     machine's clock without one. None when the header is missing or unreadable.
     """
     value = response.headers.get("Retry-After", "").strip()
-    if value.isdigit():
+    if re.fullmatch(r"[0-9]+", value):
         return float(value)
     when = _http_date(value)
     if when is None:
