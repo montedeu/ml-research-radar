@@ -6,6 +6,7 @@ import pytest
 
 from research_radar.arxiv_api import (
     ATTEMPTS,
+    RATE_LIMIT_BUDGET_SECONDS,
     RATE_LIMIT_PAUSES_SECONDS,
     RETRY_AFTER_CAP_SECONDS,
     SECONDS_BETWEEN_REQUESTS,
@@ -290,3 +291,52 @@ def test_gives_up_after_the_allowed_attempts_of_rate_limits():
         list(recorder.client().latest_updated("cs.CL"))
     assert len(recorder.requests) == ATTEMPTS
     assert len(recorder.slept) == ATTEMPTS - 1
+
+
+def test_rate_limit_waits_count_against_the_run_budget():
+    recorder = Recorder([429, 429, feed_with_total(4)])
+    client = recorder.client()
+
+    assert len(list(client.latest_updated("cs.CL"))) == 4
+    assert client.rate_limit_waited == RATE_LIMIT_PAUSES_SECONDS[0] + RATE_LIMIT_PAUSES_SECONDS[1]
+
+
+def test_rate_limit_budget_is_shared_by_the_pages_of_a_run():
+    # First page: four 429s (900 s of the budget), then 4 papers of 8; the second page's
+    # third 429 would pass the budget.
+    recorder = Recorder([429, 429, 429, 429, feed_with_total(8), 429, 429, 429])
+    client = recorder.client()
+
+    with pytest.raises(ArxivUnavailable, match="run budget"):
+        list(client.latest_updated("cs.CL"))
+    assert client.rate_limit_waited <= RATE_LIMIT_BUDGET_SECONDS
+    assert sum(recorder.slept) <= RATE_LIMIT_BUDGET_SECONDS
+    assert recorder.requests[-1][1]["start"] == "4"
+
+
+def test_retry_after_beyond_the_remaining_budget_gives_up_at_once():
+    ten_minutes = {"Retry-After": "600"}
+    recorder = Recorder([rate_limited(**ten_minutes)] * 3)
+    client = recorder.client()
+
+    with pytest.raises(ArxivUnavailable, match="run budget"):
+        list(client.latest_updated("cs.CL"))
+    assert len(recorder.requests) == 3
+    assert recorder.slept == [600.0, 600.0]
+
+
+def test_other_failures_do_not_spend_the_rate_limit_budget():
+    recorder = Recorder([503, 503, feed_with_total(4)])
+    client = recorder.client()
+
+    assert len(list(client.latest_updated("cs.CL"))) == 4
+    assert client.rate_limit_waited == 0
+
+
+def test_a_new_client_starts_with_a_full_budget():
+    spent = Recorder([rate_limited(**{"Retry-After": "600"})] * 3)
+    with pytest.raises(ArxivUnavailable):
+        list(spent.client().latest_updated("cs.CL"))
+
+    fresh = Recorder([rate_limited(**{"Retry-After": "600"}), feed_with_total(4)])
+    assert len(list(fresh.client().latest_updated("cs.CL"))) == 4
