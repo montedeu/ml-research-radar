@@ -286,12 +286,13 @@ secret_sha() {
     printf '%s\n' "$sha"
     return
   fi
-  # has_secret would not do here: it reads a failed listing as "no key".
+  # has_secret would not do here: it reads a failed listing as "no key". Only stdout counts
+  # as the list: gcloud reports an empty one on stderr.
   if versions=$(gcloud secrets versions list "$name" --project="$GCP_PROJECT_ID" \
-                  --filter=state=ENABLED --limit=1 --format='value(name)' 2>&1); then
+                  --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null); then
     [[ -z "$versions" ]]
   else
-    [[ "$versions" == *NOT_FOUND* ]]
+    [[ "$(gcloud secrets describe "$name" --project="$GCP_PROJECT_ID" 2>&1)" == *NOT_FOUND* ]]
   fi
 }
 

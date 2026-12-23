@@ -23,7 +23,7 @@ case "$2 $3" in
   "create "*) : > "$FAKE_SECRETS/$3" ;;
   "versions list")
     [[ -e "$FAKE_SECRETS/$4" ]] || not_found "$4"
-    [[ ! -s "$FAKE_SECRETS/$4" ]] || echo 1 ;;
+    if [[ -s "$FAKE_SECRETS/$4" ]]; then echo 1; else echo "Listed 0 items." >&2; fi ;;
   "versions access")
     [[ -z "${FAKE_ACCESS_FAILS:-}" ]] || { echo "ERROR: PERMISSION_DENIED" >&2; exit 1; }
     [[ -s "$FAKE_SECRETS/$secret" ]] || not_found "$secret"
@@ -180,3 +180,14 @@ def test_both_kept_and_distinct_is_quiet(wizard):
 
     assert "same key" not in out
     assert "not compared" not in out
+
+
+def test_secret_without_a_version_is_not_unreadable(wizard):
+    # Left by a run that created the secret and failed to add the key.
+    wizard.put(AGENT_SECRET, "")
+
+    out = wizard.run(EXTRACTION, AGENT)
+
+    assert "Could not read" not in out
+    assert wizard.stored(EXTRACTION_SECRET) == EXTRACTION
+    assert wizard.stored(AGENT_SECRET) == AGENT
