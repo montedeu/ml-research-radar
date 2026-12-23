@@ -14,8 +14,12 @@ from decimal import Decimal
 import psycopg
 
 from research_radar import extraction
+from research_radar.database import require_direct
 from research_radar.extraction import ModelClient, RequestConfig
 from research_radar.settings import EXTRACTION_BATCH_SIZE, EXTRACTION_CEILING_USD
+
+# The key of the session lock that keeps two sample commands from sending the same sample.
+LOCK_KEY = 20251103
 
 # Papers of a month are ordered by a hash of the seed and their id, not drawn by a random
 # generator: a paper collected later takes its own place and leaves the others' order as it
@@ -83,17 +87,55 @@ def send(
     """Prints the estimate and, with ``confirm``, sends the sample as a new run; its id.
 
     The same sample with the same request is sent once: a repeated command would pay for it
-    again. The connection must have no transaction open.
+    again. It can be sent again if no answer was paid for (every request was refused, expired
+    or canceled) or a person gave the batch up with abandon-batch. The connection must be a
+    direct one with no transaction open.
     """
     if sample.papers > EXTRACTION_BATCH_SIZE:
         raise ValueError(f"a sample is one batch, at most {EXTRACTION_BATCH_SIZE} papers")
     extraction.require_idle(connection)
+    require_direct(connection)
+    with connection.transaction():
+        (locked,) = connection.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()
+    if not locked:
+        raise ValueError("another sample-run is at work")
+    try:
+        return _send(
+            connection,
+            client,
+            sample,
+            model=model,
+            config=config,
+            confirm=confirm,
+            ceiling_usd=ceiling_usd,
+            out=out,
+        )
+    finally:
+        if not connection.closed:
+            with connection.transaction():
+                connection.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+
+
+def _send(
+    connection: psycopg.Connection,
+    client: ModelClient,
+    sample: Sample,
+    *,
+    model: str,
+    config: RequestConfig,
+    confirm: bool,
+    ceiling_usd: Decimal,
+    out: Callable[[str], None],
+) -> int | None:
     with connection.transaction():
         ids = pick(connection, sample)
         earlier = connection.execute(
             "SELECT r.id FROM extraction_run r"
             " WHERE r.note = %s AND r.model = %s AND r.prompt_hash = %s AND EXISTS ("
-            "   SELECT 1 FROM extraction_batch b WHERE b.run_id = r.id AND b.status <> 'rejected')",
+            "   SELECT 1 FROM extraction_batch b WHERE b.run_id = r.id"
+            "      AND (b.status IN ('sending', 'submitted') OR b.status = 'collected' AND EXISTS ("
+            "        SELECT 1 FROM extraction_batch_paper p WHERE p.batch_id = b.id"
+            "           AND p.outcome IN ('extracted', 'invalid', 'stale'))))",
             (sample.note, model, extraction.config_hash(config, model)),
         ).fetchone()
         requests = extraction.requests_for(connection, ids)
@@ -147,6 +189,23 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
         (run_id,),
     ).fetchall()
     lines.append("Answers: " + (", ".join(f"{name} {count}" for name, count in outcomes) or "none"))
+    # Only answered requests are billed; errored, expired and canceled ones cost nothing.
+    billed, cost = connection.execute(
+        "SELECT (SELECT count(*) FROM extraction_batch_paper p JOIN extraction_batch b"
+        "          ON b.id = p.batch_id WHERE b.run_id = %(run)s AND b.status = 'collected'"
+        "         AND p.outcome IN ('extracted', 'invalid', 'stale')),"
+        " (SELECT sum(actual_cost_usd) FROM extraction_batch"
+        "   WHERE run_id = %(run)s AND status = 'collected')",
+        {"run": run_id},
+    ).fetchone()
+    if billed:
+        (scope,) = connection.execute(
+            "SELECT count(*) FROM (" + extraction.SCOPE_SQL + ") s", extraction.SCOPE_PARAMS
+        ).fetchone()
+        lines.append(
+            f"Price of an answered paper ${cost / billed:.6f};"
+            f" the whole history of {scope} papers ${cost / billed * scope:.2f}"
+        )
     done, avg_in, avg_out, p99_out, max_out = connection.execute(
         "SELECT count(*), avg(input_tokens), avg(output_tokens),"
         " percentile_cont(0.99) WITHIN GROUP (ORDER BY output_tokens), max(output_tokens)"
@@ -156,31 +215,18 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
     if not done:
         return "\n".join(lines)
     lines.append(
-        f"Tokens per extracted paper: input {avg_in:.0f}, output {avg_out:.0f} on average;"
+        f"Tokens per usable answer (a cut-off one is 'invalid', not here):"
+        f" input {avg_in:.0f}, output {avg_out:.0f} on average;"
         f" output 99th percentile {p99_out:.0f}, most {max_out}"
     )
     types = connection.execute(
-        "SELECT entity_type, count(*) FROM mention WHERE run_id = %s GROUP BY 1 ORDER BY 1",
+        "SELECT entity_type, count(*) FROM paper_entity WHERE run_id = %s GROUP BY 1 ORDER BY 1",
         (run_id,),
     ).fetchall()
     lines.append(
         "Mentions per paper: "
         + ", ".join(f"{entity_type} {count / done:.2f}" for entity_type, count in types)
     )
-    papers, cost = connection.execute(
-        "SELECT sum((SELECT count(*) FROM extraction_batch_paper p WHERE p.batch_id = b.id)),"
-        " sum(actual_cost_usd) FROM extraction_batch b"
-        " WHERE b.run_id = %s AND b.status = 'collected'",
-        (run_id,),
-    ).fetchone()
-    if papers:
-        (scope,) = connection.execute(
-            "SELECT count(*) FROM (" + extraction.SCOPE_SQL + ") s", extraction.SCOPE_PARAMS
-        ).fetchone()
-        lines.append(
-            f"Price of a paper ${cost / papers:.6f};"
-            f" the whole history of {scope} papers ${cost / papers * scope:.2f}"
-        )
     return "\n".join(lines)
 
 

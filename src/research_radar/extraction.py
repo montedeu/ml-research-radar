@@ -34,12 +34,13 @@ from research_radar.settings import (
 
 log = logging.getLogger(__name__)
 
-# The rules of docs/adr/0001 and 0002, in the words the model gets. There is no stop-list yet:
-# it is chosen from what this prompt returns (docs/adr/0005, #7).
+# The rules of docs/adr/0001 and 0002, in the words the model gets. The list of what to leave
+# out is the agent's addition (#84); the ADRs do not have it. There is no stop-list yet: it is
+# chosen from what this prompt returns (docs/adr/0005, #7).
 EXTRACTION_PROMPT = """\
 You read the title and abstract of a machine learning paper and list the named entities it \
 mentions. The lists are counted over many papers to see which entities are written about more \
-or less often, so an entity must be something other papers can name too.
+or less often, so an entity must have a name of its own; a name first used in this paper counts.
 
 Each entity has exactly one type:
 - method: a technique, algorithm, architecture, training or inference procedure with an \
@@ -58,8 +59,8 @@ a name.
 - List only what the text names. Do not add what it implies, and do not add the broader \
 family of a named entity.
 - Leave out descriptions that are not established names ("our framework", "a two-stage \
-pipeline"), evaluation metrics, languages, organisations, software libraries and fields of \
-study.
+pipeline"), evaluation metrics, languages, organisations, software libraries and whole \
+fields of study such as natural language processing.
 
 How to write the spelling:
 - Copy it from the text exactly, keeping its capitals, hyphens and number.

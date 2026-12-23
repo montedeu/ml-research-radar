@@ -136,6 +136,53 @@ def test_a_sample_the_api_refused_can_be_sent_again(history):
     assert send(history, FakeModel()) is not None
 
 
+def test_a_sample_nobody_paid_for_can_be_sent_again(history):
+    model = FakeModel()
+    send(history, model, papers=2)
+    model.answers = {
+        r.arxiv_id: ExtractionResult(r.arxiv_id, None, 0, 0, unanswered="expired")
+        for r in model.sent[0]
+    }
+    extraction.collect(history, model, 1)
+
+    second = send(history, model, papers=2)
+    extraction.abandon_batch(history, 2)
+
+    assert send(history, model, papers=2) != second
+
+
+def test_a_second_command_does_not_start_while_one_is_at_work(history, database_url):
+    with psycopg.connect(database_url, autocommit=True) as other:
+        other.execute("SELECT pg_advisory_lock(%s)", (samples.LOCK_KEY,))
+        with pytest.raises(ValueError, match="another sample-run"):
+            send(history, FakeModel())
+
+    assert send(history, FakeModel()) is not None
+
+
+def test_requests_without_an_answer_do_not_lower_the_price(history):
+    model = FakeModel()
+    run_id = send(history, model, papers=4)
+    ids = [r.arxiv_id for r in model.sent[0]]
+    model.answers = {i: ExtractionResult(i, None, 0, 0, unanswered="expired") for i in ids[:2]} | {
+        i: ExtractionResult(i, None, 2000, 400) for i in ids[2:]
+    }
+    extraction.collect(history, model, 1)
+
+    # No answer is usable, and the two that were billed cost $0.0002 each.
+    assert "Price of an answered paper $0.000200" in samples.report(history, run_id)
+
+
+def test_two_spellings_of_an_entity_are_one_mention_in_the_report(history):
+    model = FakeModel()
+    run_id = send(history, model, papers=1)
+    paper = model.sent[0][0].arxiv_id
+    model.answers = {paper: answer(paper, ("method", "LoRA"), ("method", "lora"))}
+    extraction.collect(history, model, 1)
+
+    assert "Mentions per paper: method 1.00" in samples.report(history, run_id)
+
+
 def test_a_sample_over_the_ceiling_leaves_no_run(history):
     with pytest.raises(extraction.BudgetExceeded):
         send(history, FakeModel(), ceiling_usd=0)
@@ -168,7 +215,7 @@ def test_report_gives_the_price_of_a_paper_and_of_the_history(history):
     assert "extracted 3, invalid 1" in text
     assert "input 1000, output 100 on average" in text
     assert "method 1.00, task 1.00" in text
-    assert "Price of a paper $0.000200; the whole history of 100 papers $0.02" in text
+    assert "Price of an answered paper $0.000200; the whole history of 100 papers $0.02" in text
 
 
 def test_report_of_a_run_still_out_says_so(history):

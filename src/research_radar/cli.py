@@ -2,7 +2,7 @@
 
 import argparse
 import logging
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from pathlib import Path
 
 from research_radar.frequencies import DEFAULT_CATEGORY, DEFAULT_EXAMPLES, DEFAULT_LIMIT
@@ -117,7 +117,8 @@ def main(argv: list[str] | None = None) -> None:
     sample.add_argument(
         "--through",
         type=date.fromisoformat,
-        help="the last paper date the sample may contain (YYYY-MM-DD); yesterday by default",
+        required=True,  # a default that moves with the day would make a repeat a new sample
+        help="the last paper date the sample may contain (YYYY-MM-DD)",
     )
     sample.add_argument(
         "--no-reasoning", action="store_true", help="switch the model's reasoning off"
@@ -265,7 +266,6 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import database, extraction, samples
         from research_radar.settings import EXTRACTION_MODEL
 
-        through = args.through or datetime.now(UTC).date() - timedelta(days=1)
         with database.connect(database.direct_url(database.database_url())) as connection:
             # The extraction steps refuse a connection with a transaction open.
             connection.autocommit = True
@@ -273,7 +273,7 @@ def main(argv: list[str] | None = None) -> None:
                 samples.send(
                     connection,
                     extraction.AnthropicModelClient(),
-                    samples.Sample(args.papers, args.seed, through),
+                    samples.Sample(args.papers, args.seed, args.through),
                     model=EXTRACTION_MODEL,
                     config=extraction.RequestConfig(reasoning=not args.no_reasoning),
                     confirm=args.confirm,
