@@ -136,6 +136,14 @@ def test_a_sample_the_api_refused_can_be_sent_again(history):
     assert send(history, FakeModel()) is not None
 
 
+def test_other_parameters_that_pick_the_same_papers_are_not_paid_for_either(history):
+    model = FakeModel()
+    run_id = send(history, model, papers=1000)
+
+    with pytest.raises(ValueError, match=f"run {run_id} .batch 1 is submitted"):
+        send(history, model, papers=2000, seed="other")
+
+
 def test_a_sample_nobody_paid_for_can_be_sent_again(history):
     model = FakeModel()
     send(history, model, papers=2)
@@ -171,6 +179,17 @@ def test_requests_without_an_answer_do_not_lower_the_price(history):
 
     # No answer is usable, and the two that were billed cost $0.0002 each.
     assert "Price of an answered paper $0.000200" in samples.report(history, run_id)
+
+
+def test_a_paper_answered_twice_costs_both_answers(history):
+    model = FakeModel()
+    run_id = send(history, model, papers=1)
+    paper = model.sent[0][0].arxiv_id
+    model.answers = {paper: ExtractionResult(paper, None, 2000, 400)}
+    extraction.collect(history, model, 1)
+    extraction.collect(history, model, extraction.submit(history, model, run_id, [paper]))
+
+    assert "Price of an answered paper $0.000400" in samples.report(history, run_id)
 
 
 def test_two_spellings_of_an_entity_are_one_mention_in_the_report(history):
@@ -253,10 +272,16 @@ def test_cli_sends_nothing_without_confirm(history, database_url, monkeypatch, c
     assert model.sent == []
 
 
-def test_cli_frequencies_can_print_the_table(history, database_url, monkeypatch, capsys):
-    run_id = send(history, FakeModel())
+def test_cli_frequencies_can_print_the_table_without_examples(
+    history, database_url, monkeypatch, capsys
+):
+    model = FakeModel()
+    run_id = send(history, model, papers=1)
+    paper = model.sent[0][0].arxiv_id
+    model.answers = {paper: answer(paper, ("method", "LoRA"))}
+    extraction.collect(history, model, 1)
     monkeypatch.setenv("DATABASE_URL", database_url)
 
     cli.main(["frequencies", "--run", str(run_id), "--examples", "0", "--out", "-"])
 
-    assert f"прогон {run_id}" in capsys.readouterr().out
+    assert "| 1 | lora | method | 1 | 1.00 |" in capsys.readouterr().out

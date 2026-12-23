@@ -159,7 +159,7 @@ def top_entities(
             share=share,
             # Ties are broken in Python so the order does not depend on the collation.
             spellings=[spelling for _, spelling in sorted(uses[(name, entity_type)], key=_by_use)],
-            examples=found[(name, entity_type)],
+            examples=found.get((name, entity_type), []),
         )
         for name, entity_type, papers, share, _ in top
     ]

@@ -6,6 +6,7 @@ the current run: the service answers only from full runs (runs.py).
 """
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -17,6 +18,8 @@ from research_radar import extraction
 from research_radar.database import require_direct
 from research_radar.extraction import ModelClient, RequestConfig
 from research_radar.settings import EXTRACTION_BATCH_SIZE, EXTRACTION_CEILING_USD
+
+log = logging.getLogger(__name__)
 
 # The key of the session lock that keeps two sample commands from sending the same sample.
 LOCK_KEY = 20251103
@@ -42,6 +45,24 @@ _PICK = (
      LIMIT %(papers)s
 """
 )
+
+
+# A batch of a run with the same request that was, or still may be, paid for, and that is this
+# sample: picked by the same parameters, or by others that came to the same papers.
+_ALREADY_SENT = """
+    SELECT r.id, b.id, b.status
+      FROM extraction_run r JOIN extraction_batch b ON b.run_id = r.id
+     WHERE r.model = %(model)s AND r.prompt_hash = %(hash)s
+       AND (b.status IN ('sending', 'submitted')
+            OR b.status = 'collected' AND EXISTS (
+                SELECT 1 FROM extraction_batch_paper p
+                 WHERE p.batch_id = b.id AND p.outcome IN ('extracted', 'invalid', 'stale')))
+       AND (r.note = %(note)s
+            OR %(ids)s::text[] = (
+                SELECT array_agg(p.arxiv_id ORDER BY p.arxiv_id COLLATE "C")
+                  FROM extraction_batch_paper p WHERE p.batch_id = b.id))
+     ORDER BY b.id LIMIT 1
+"""
 
 
 @dataclass(frozen=True)
@@ -112,8 +133,12 @@ def send(
         )
     finally:
         if not connection.closed:
-            with connection.transaction():
-                connection.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+            try:
+                with connection.transaction():
+                    connection.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+            except psycopg.Error:
+                # The lock goes with the session; the error on its way out matters more.
+                log.warning("could not release the sample-run lock", exc_info=True)
 
 
 def _send(
@@ -130,18 +155,22 @@ def _send(
     with connection.transaction():
         ids = pick(connection, sample)
         earlier = connection.execute(
-            "SELECT r.id FROM extraction_run r"
-            " WHERE r.note = %s AND r.model = %s AND r.prompt_hash = %s AND EXISTS ("
-            "   SELECT 1 FROM extraction_batch b WHERE b.run_id = r.id"
-            "      AND (b.status IN ('sending', 'submitted') OR b.status = 'collected' AND EXISTS ("
-            "        SELECT 1 FROM extraction_batch_paper p WHERE p.batch_id = b.id"
-            "           AND p.outcome IN ('extracted', 'invalid', 'stale'))))",
-            (sample.note, model, extraction.config_hash(config, model)),
+            _ALREADY_SENT,
+            {
+                "note": sample.note,
+                "model": model,
+                "hash": extraction.config_hash(config, model),
+                "ids": sorted(ids),
+            },
         ).fetchone()
         requests = extraction.requests_for(connection, ids)
         spent = extraction.spent_usd(connection)
     if earlier:
-        raise ValueError(f"this sample was already sent with the same request, as run {earlier[0]}")
+        run_id, batch_id, status = earlier
+        raise ValueError(
+            f"this sample was already sent with the same request, as run {run_id}"
+            f" (batch {batch_id} is {status})"
+        )
     if not ids:
         raise ValueError("there are no papers to pick from")
     estimate = extraction.estimate_usd(
@@ -165,6 +194,12 @@ def _send(
     return run_id
 
 
+_NO_COST = {
+    "rejected": "nothing: the API refused it",
+    "abandoned": "never known: given up, counted at the estimate",
+}
+
+
 def report(connection: psycopg.Connection, run_id: int) -> str:
     """What the run cost and returned, and what the whole history would cost at that price."""
     run = connection.execute(
@@ -180,7 +215,7 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
         (run_id,),
     ).fetchall()
     for status, batches, estimated, actual in statuses:
-        cost = "not known yet" if actual is None else f"${actual:.4f}"
+        cost = _NO_COST.get(status, "not known yet") if actual is None else f"${actual:.4f}"
         lines.append(f"Batches {status}: {batches}, estimated ${estimated:.4f}, cost {cost}")
     outcomes = connection.execute(
         "SELECT coalesce(p.outcome, 'waiting'), count(*)"
@@ -191,7 +226,8 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
     lines.append("Answers: " + (", ".join(f"{name} {count}" for name, count in outcomes) or "none"))
     # Only answered requests are billed; errored, expired and canceled ones cost nothing.
     billed, cost = connection.execute(
-        "SELECT (SELECT count(*) FROM extraction_batch_paper p JOIN extraction_batch b"
+        "SELECT (SELECT count(DISTINCT p.arxiv_id)"
+        "          FROM extraction_batch_paper p JOIN extraction_batch b"
         "          ON b.id = p.batch_id WHERE b.run_id = %(run)s AND b.status = 'collected'"
         "         AND p.outcome IN ('extracted', 'invalid', 'stale')),"
         " (SELECT sum(actual_cost_usd) FROM extraction_batch"
@@ -231,7 +267,7 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
 
 
 _PAPER_ENTITIES = """
-    SELECT x.arxiv_id,
+    SELECT x.arxiv_id, x.abstract_hash,
            array(SELECT e.entity_type || ': ' || e.canonical_name FROM paper_entity e
                   WHERE e.run_id = x.run_id AND e.arxiv_id = x.arxiv_id ORDER BY 1)
       FROM paper_extraction x WHERE x.run_id = %s
@@ -241,26 +277,31 @@ _PAPER_ENTITIES = """
 def compare(connection: psycopg.Connection, run_id: int, other_id: int, *, show: int = 0) -> str:
     """How far two runs agree on the papers both finished, and ``show`` papers they differ on."""
     ours, theirs = (
-        {arxiv_id: set(found) for arxiv_id, found in connection.execute(_PAPER_ENTITIES, (run,))}
+        {
+            (arxiv_id, abstract): set(found)
+            for arxiv_id, abstract, found in connection.execute(_PAPER_ENTITIES, (run,))
+        }
         for run in (run_id, other_id)
     )
+    # A paper whose abstract changed between the runs was read as two texts: not compared.
     both = sorted(ours.keys() & theirs.keys())
     shared = sum(len(ours[i] & theirs[i]) for i in both)
     only_ours = sum(len(ours[i] - theirs[i]) for i in both)
     only_theirs = sum(len(theirs[i] - ours[i]) for i in both)
     lines = [
-        f"Papers in both runs: {len(both)}. Entities in both answers: {shared};"
+        f"Papers both runs read with the same abstract: {len(both)}."
+        f" Entities in both answers: {shared};"
         f" only run {run_id}: {only_ours}; only run {other_id}: {only_theirs}."
     ]
-    for arxiv_id in [i for i in both if ours[i] != theirs[i]][:show]:
+    for paper in [i for i in both if ours[i] != theirs[i]][:show]:
         title, abstract = connection.execute(
-            "SELECT title, abstract FROM paper WHERE arxiv_id = %s", (arxiv_id,)
+            "SELECT title, abstract FROM paper WHERE arxiv_id = %s", (paper[0],)
         ).fetchone()
         lines += [
-            f"--- {arxiv_id} {title}",
+            f"--- {paper[0]} {title}",
             abstract,
-            f"both: {'; '.join(sorted(ours[arxiv_id] & theirs[arxiv_id]))}",
-            f"only {run_id}: {'; '.join(sorted(ours[arxiv_id] - theirs[arxiv_id]))}",
-            f"only {other_id}: {'; '.join(sorted(theirs[arxiv_id] - ours[arxiv_id]))}",
+            f"both: {'; '.join(sorted(ours[paper] & theirs[paper]))}",
+            f"only {run_id}: {'; '.join(sorted(ours[paper] - theirs[paper]))}",
+            f"only {other_id}: {'; '.join(sorted(theirs[paper] - ours[paper]))}",
         ]
     return "\n".join(lines)

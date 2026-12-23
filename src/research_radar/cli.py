@@ -278,7 +278,12 @@ def main(argv: list[str] | None = None) -> None:
                     config=extraction.RequestConfig(reasoning=not args.no_reasoning),
                     confirm=args.confirm,
                 )
-            except (extraction.BudgetExceeded, ValueError) as error:
+            except (
+                extraction.BudgetExceeded,
+                extraction.BatchRejected,
+                extraction.AbstractsKeepChanging,
+                ValueError,
+            ) as error:
                 raise SystemExit(f"error: {error}") from error
     elif args.command == "run-report":
         from research_radar import database, samples
