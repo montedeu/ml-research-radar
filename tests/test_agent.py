@@ -152,6 +152,7 @@ def test_question_gets_an_answer_with_confirmed_citations(paper):
         "service_status",
         "search_papers",
         "rising_entities",
+        "entity_stats",
     }
     ((_, (data,)),) = model.answered
     assert paper in data["content"]
