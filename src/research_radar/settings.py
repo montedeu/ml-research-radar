@@ -50,3 +50,15 @@ EXTRACTION_MAX_GIVEN_UP_SHARE = 0.01
 # the job was down for long or a full run was just switched to, and sending is a decision
 # (the job stops, and the run is repeated with --max-extract-papers).
 EXTRACTION_DAILY_MAX_PAPERS = 500
+
+# The agent (docs/adr/0006; its ceiling is CLAUDE.md's $5). Moving it to a stronger model is
+# the developer's decision.
+AGENT_MODEL = "claude-haiku-5-5"
+# Haiku 5.5's default, stated so that a change of the default does not change the agent.
+AGENT_EFFORT = "medium"
+# Thinking counts toward it.
+AGENT_MAX_OUTPUT_TOKENS = 8000
+# Turns in which the model's tool calls are run; then it answers with what it has.
+AGENT_MAX_TOOL_ROUNDS = 6
+AGENT_MAX_QUESTION_CHARS = 1000
+AGENT_REQUEST_TIMEOUT_SECONDS = 60
