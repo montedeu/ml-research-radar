@@ -6,6 +6,7 @@ rising_entities tests.
 """
 
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -471,8 +472,7 @@ def test_tool_calls_over_the_limit_are_not_run(paper):
     assert answer["usage"]["tool_calls"] == 12
 
 
-def test_long_result_is_cut_and_marked_and_what_was_cut_is_not_evidence(monkeypatch):
-    monkeypatch.setattr(agent, "AGENT_MAX_RESULT_CHARS", 300)
+def test_long_result_is_cut_and_marked_and_what_was_cut_is_not_evidence():
     papers = [{"arxiv_id": f"2610.{i:05d}", "title": "t" * 40} for i in range(20)]
     result = {"header": {"as_of": "2026-10-31", "notes": ["n"]}, "papers": papers}
 
@@ -484,6 +484,36 @@ def test_long_result_is_cut_and_marked_and_what_was_cut_is_not_evidence(monkeypa
     assert 0 < len(shown["papers"]) < 20
     for item in papers:
         assert (item["arxiv_id"] in text) == (item in shown["papers"])
+
+
+def test_paper_cut_from_a_result_cannot_be_cited(paper, monkeypatch):
+    # Room for the header, the windows and some of LoRA's five papers, not all of them.
+    monkeypatch.setattr(agent, "AGENT_MAX_RESULT_CHARS", 1200)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+        ids = [
+            row[0]
+            for row in connection.execute(
+                "SELECT DISTINCT arxiv_id FROM mention ORDER BY arxiv_id"
+            ).fetchall()
+        ]
+
+    class CitesAll(FakeModel):
+        async def answer(self, system, messages):
+            self.drafts = [draft(*ids)]
+            return await super().answer(system, messages)
+
+    model = CitesAll([tool_turn(), done_turn()], [])
+
+    answer = ask(model)
+
+    (result,) = tool_results(model)
+    seen = [i for i in ids if i in result["content"]]
+    assert 0 < len(seen) < len(ids)
+    assert "left out" in result["content"]
+    assert not answer["statements"][0]["confirmed"]
+    (violation,) = answer["violations"]
+    for i in ids:
+        assert (i in violation) == (i not in seen)
 
 
 def test_result_too_long_to_show_is_not_evidence_at_all(paper, monkeypatch):
