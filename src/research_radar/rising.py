@@ -4,7 +4,7 @@ The numbers come from the growth query (growth.py, docs/adr/0004); this module c
 the windows can be compared, filters the rows and adds what a reader needs to see them.
 """
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 import psycopg
@@ -20,6 +20,8 @@ Direction = Literal["rising", "new", "fading"]
 
 MAX_LIMIT = 50
 PAPERS_PER_ENTITY = 5
+# The processed history is normally 2-4 days behind as_of; past this the answer warns.
+MAX_USUAL_LAG_DAYS = 7
 
 
 class Window(BaseModel):
@@ -56,7 +58,8 @@ class RisingResult(BaseModel):
     entities: list[EntityTrend] = []
     # Set only when the requested window is longer than the processed history allows.
     max_window_days: int | None = None
-    # Why the list is empty; None when entities were found.
+    # Why the list is empty, and a warning when the end of the last window is not fully
+    # processed; None when entities were found and there is nothing to warn about.
     message: str | None = None
 
 
@@ -70,12 +73,16 @@ def rising_entities(
     as_of: date | None = None,
     limit: int = 10,
 ) -> RisingResult:
-    """Raises BadRequest for a request that cannot be meant: a limit outside 1..50, or a
-    window shorter than a day. Everything the data cannot answer comes back with `message`."""
+    """Raises BadRequest for a request that cannot be meant: a limit outside 1..50, a window
+    shorter than a day, or an as_of after today (UTC). Everything the data cannot answer
+    comes back with `message`."""
     if not 1 <= limit <= MAX_LIMIT:
         raise BadRequest(f"limit must be from 1 to {MAX_LIMIT}, got {limit}")
     if window_days < 1:
         raise BadRequest(f"window_days must be at least 1, got {window_days}")
+    today = datetime.now(UTC).date()
+    if as_of is not None and as_of > today:
+        raise BadRequest(f"as_of {as_of} is after today, {today} (UTC)")
     header = response_header(connection, as_of=as_of)
     result = RisingResult(
         header=header,
@@ -92,12 +99,19 @@ def rising_entities(
     run = header.extraction_run
     if run is None:
         return answer("No extraction run is current yet, so there are no trends.")
+    if header.as_of < HISTORY_START:
+        return answer(f"The history starts on {HISTORY_START}; as_of {header.as_of} is before it.")
     if header.processed_through is None:
         return answer("No history is processed by the current run yet, so there are no trends.")
     # The length of the window is what has to fit, not as_of: the processed history is
     # normally a few days behind (ADR 0004). Checked before any date arithmetic, which a
     # huge window would overflow.
     longest = ((header.processed_through - HISTORY_START).days + 1) // 2
+    if longest < 1:
+        return answer(
+            f"Only {HISTORY_START} is processed, so there is nothing to compare:"
+            " two windows need two days at least."
+        )
     if window_days > longest:
         return answer(
             f"Two windows of {window_days} days do not fit into the processed history"
@@ -106,17 +120,20 @@ def rising_entities(
             max_window_days=longest,
         )
     windows = _windows(header.as_of, window_days)
+    # A warning and not a refusal: the processed history stops at the first unprocessed
+    # paper, so a single stuck one would otherwise close the tool altogether.
+    warning = _lag_warning(header.as_of, header.processed_through, window_days)
     empty = [
         f"{window.date_from} to {window.date_to}"
         for window in (windows.last, windows.previous)
         if not _has_processed_paper(connection, run, category, window)
     ]
     if empty:
-        return answer(
+        message = (
             f"The current run has processed no paper of {category} dated {' or '.join(empty)},"
-            " so the windows cannot be compared.",
-            windows=windows,
+            " so the windows cannot be compared."
         )
+        return answer(_joined(message, warning), windows=windows)
     rows = [
         row
         for row in growth.entity_growth(
@@ -132,13 +149,28 @@ def rising_entities(
     ]
     if not rows:
         wanted = f" of type {entity_type}" if entity_type else ""
-        return answer(f"No entity{wanted} is {direction} in these windows.", windows=windows)
+        message = f"No entity{wanted} is {direction} in these windows."
+        return answer(_joined(message, warning), windows=windows)
     return answer(
-        None,
+        warning,
         windows=windows,
         total=len(rows),
         entities=_described(connection, rows[:limit], run, category, header.as_of),
     )
+
+
+def _lag_warning(as_of: date, processed_through: date, window_days: int) -> str | None:
+    lag = (as_of - processed_through).days
+    if lag <= MAX_USUAL_LAG_DAYS:
+        return None
+    return (
+        f"Warning: the last {min(lag, window_days)} days of the last window are not fully"
+        f" processed; every paper is processed only up to {processed_through}."
+    )
+
+
+def _joined(message: str, warning: str | None) -> str:
+    return f"{message} {warning}" if warning else message
 
 
 def _windows(as_of: date, days: int) -> Windows:
