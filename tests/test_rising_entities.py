@@ -207,7 +207,7 @@ def test_fading_entities_are_returned_by_direction(client, corpus):
 
 
 def test_filter_by_type_and_limit_keep_the_order_and_total(client, corpus):
-    # Ratios against one previous paper each: alpha 5, beta 4, gamma 3.
+    # Two previous mentions each and 5, 4, 3 last ones: the ratios fall in this order.
     entities = [("alpha", "model", 5), ("beta", "method", 4), ("gamma", "model", 3)]
     for name, entity_type, mentions in entities:
         corpus.papers(LAST, mentions, (entity_type, name))
