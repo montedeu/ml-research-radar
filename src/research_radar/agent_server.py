@@ -9,6 +9,7 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 
+import anyio
 import httpx2
 import uvicorn
 from pydantic import BaseModel, ValidationError, field_validator
@@ -20,7 +21,11 @@ from starlette.types import ASGIApp
 
 from research_radar.agent import AgentModel, AnthropicAgentModel, answer_question
 from research_radar.bearer import HEALTH_PATH, BearerToken
-from research_radar.settings import AGENT_MAX_QUESTION_CHARS, AGENT_REQUESTS_PER_MINUTE
+from research_radar.settings import (
+    AGENT_MAX_QUESTION_CHARS,
+    AGENT_QUESTION_TIMEOUT_SECONDS,
+    AGENT_REQUESTS_PER_MINUTE,
+)
 
 log = logging.getLogger(__name__)
 
@@ -105,16 +110,21 @@ def application(
                 headers={"Retry-After": str(wait)},
             )
         try:
-            answer = await answer_question(
-                asked.question,
-                as_of=asked.as_of,
-                model=model,
-                mcp_url=mcp_url,
-                mcp_token=mcp_token,
-                http_client_factory=http_client_factory,
-            )
+            # Cancels the graph, so that no further model call follows.
+            with anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline:
+                answer = await answer_question(
+                    asked.question,
+                    as_of=asked.as_of,
+                    model=model,
+                    mcp_url=mcp_url,
+                    mcp_token=mcp_token,
+                    http_client_factory=http_client_factory,
+                )
         except Exception as error:
             log.exception("a question could not be answered")
+            # Past the deadline whatever came out is its doing, wrapped or not.
+            if deadline.cancel_called:
+                return JSONResponse({"error": "TimeoutError"}, status_code=504)
             # The MCP client's task group wraps what was raised inside it. The type only:
             # a text may name hosts or keys.
             while isinstance(error, BaseExceptionGroup):
@@ -133,10 +143,16 @@ def serve() -> None:
     needed = ("ANTHROPIC_API_KEY", "AGENT_TOKEN", "MCP_URL", "MCP_TOKEN")
     if missing := [name for name in needed if not os.environ.get(name)]:
         raise SystemExit(f"{', '.join(missing)} not set; the agent does not start without them")
+    # A secret stored with a newline: no header a client sends would ever match it.
+    for name in ("AGENT_TOKEN", "MCP_TOKEN"):
+        if os.environ[name] != os.environ[name].strip():
+            raise SystemExit(f"{name} has space around it; the agent does not start with it")
     app = application(
         model=AnthropicAgentModel(),
         mcp_url=os.environ["MCP_URL"],
         mcp_token=os.environ["MCP_TOKEN"],
         token=os.environ["AGENT_TOKEN"],
     )
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    # Cloud Run sets K_SERVICE; anywhere else only this machine can reach the agent.
+    host = "0.0.0.0" if os.environ.get("K_SERVICE") else "127.0.0.1"
+    uvicorn.run(app, host=host, port=int(os.environ.get("PORT", "8080")))

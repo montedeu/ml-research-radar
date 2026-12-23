@@ -1,19 +1,28 @@
 """The agent as a deployed service: the bearer token, the minute limit, the output cap, the
-environment it needs. The MCP server is the real one; no question here reads the database."""
+deadline, the environment it needs and its steps of the deploy. The MCP server is the real one;
+no question here reads the database."""
 
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
 import pytest
+import yaml
 from anthropic.types import TextBlock, ToolUseBlock
 from test_agent import AGENT_TOKEN, TOKEN, FakeModel, done_turn, served
 
 from research_radar import agent_server
-from research_radar.agent import AnthropicAgentModel
+from research_radar.agent import AnthropicAgentModel, Turn
 from research_radar.citations import DraftAnswer, DraftStatement
-from research_radar.settings import AGENT_MAX_OUTPUT_TOKENS, AGENT_REQUESTS_PER_MINUTE
+from research_radar.settings import (
+    AGENT_MAX_OUTPUT_TOKENS,
+    AGENT_QUESTION_TIMEOUT_SECONDS,
+    AGENT_REQUESTS_PER_MINUTE,
+)
 
 QUESTION = {"question": "What rises in cs.RO?"}
 REFUSAL = DraftAnswer(statements=[], limitation="Not collected.", as_of=None, periods=[])
@@ -194,6 +203,7 @@ def started(monkeypatch):
     for name in NEEDED:
         monkeypatch.setenv(name, "value")
     monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.delenv("K_SERVICE", raising=False)
     # Constructing the real client is refused in tests (conftest).
     monkeypatch.setattr(agent_server, "AnthropicAgentModel", object)
     runs = []
@@ -220,14 +230,188 @@ def test_missing_environment_variable_stops_the_start_and_is_named(
     assert started == []
 
 
-def test_server_listens_on_every_address_behind_the_token(started, monkeypatch):
+@pytest.mark.parametrize(
+    "service, host",
+    # K_SERVICE is set by Cloud Run itself; outside it the agent answers this machine only.
+    [("radar-agent", "0.0.0.0"), (None, "127.0.0.1"), ("", "127.0.0.1")],
+)
+def test_listening_address_depends_on_running_in_cloud_run(service, host, started, monkeypatch):
     monkeypatch.setenv("PORT", "9999")
+    if service is not None:
+        monkeypatch.setenv("K_SERVICE", service)
 
     agent_server.serve()
 
     ((app, options),) = started
-    assert options == {"host": "0.0.0.0", "port": 9999}
+    assert options == {"host": host, "port": 9999}
     assert isinstance(app, agent_server.BearerToken)
+
+
+@pytest.mark.parametrize("name", ["AGENT_TOKEN", "MCP_TOKEN"])
+@pytest.mark.parametrize("value", ["token\n", " token", "\ttoken", "token ", "   "])
+def test_token_with_space_around_it_stops_the_start_and_is_named(name, value, started, monkeypatch):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(SystemExit) as stopped:
+        agent_server.serve()
+
+    assert name in str(stopped.value)
+    assert value.strip() == "" or value.strip() not in str(stopped.value)
+    assert started == []
+
+
+@pytest.mark.parametrize("slow_call", [1, 2])
+def test_question_over_the_deadline_is_504_and_the_model_is_not_called_again(
+    slow_call, monkeypatch
+):
+    monkeypatch.setattr(agent_server, "AGENT_QUESTION_TIMEOUT_SECONDS", 0.5)
+    cancelled = []
+
+    class Slow(FakeModel):
+        async def gather(self, system, messages, tools):
+            self.gathered.append(messages)
+            if len(self.gathered) < slow_call:
+                block = ToolUseBlock(type="tool_use", id="toolu_1", name="nothing", input={})
+                return Turn([block], "tool_use", 1, 1)
+            try:
+                await anyio.sleep(30)
+            except anyio.get_cancelled_exc_class():
+                cancelled.append(True)
+                raise
+            return done_turn()
+
+    model = Slow([], [REFUSAL])
+
+    async def scenario(client):
+        with anyio.fail_after(10):
+            response = await client.post("/ask", json=QUESTION)
+        # Time for a graph that was left running to go on.
+        await anyio.sleep(0.2)
+        return response
+
+    response = session(model, scenario)
+
+    assert (response.status_code, response.json()) == (504, {"error": "TimeoutError"})
+    assert cancelled == [True]
+    assert (len(model.gathered), model.answered) == (slow_call, [])
+
+
+ROOT = Path(__file__).parents[1]
+DEPLOY = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+STEPS = {step.get("name"): step for step in DEPLOY["jobs"]["deploy"]["steps"]}
+
+
+def test_question_deadline_is_inside_the_cloud_run_request_timeout():
+    run = STEPS["Deploy a candidate revision of the agent"]["run"]
+    (request_timeout,) = re.findall(r"--timeout (\d+)", run)
+
+    assert int(request_timeout) - 20 >= AGENT_QUESTION_TIMEOUT_SECONDS
+
+
+# The deploy's own scripts, run by bash with a gcloud that only records what it was asked.
+GCLOUD = """#!/bin/sh
+echo "$*" >> "$CALLS"
+case "$*" in
+  *"describe radar-mcp --format=value"*) echo https://mcp.example ;;
+  *"services describe"*format=json*) [ -z "$DESCRIBE_FAILS" ] || exit 1; echo "$SERVICE" ;;
+  *"services describe"*) [ -n "$SERVICE" ] || exit 1 ;;
+esac
+"""
+
+
+def run_step(tmp_path, name, **environment):
+    """The exit code, the gcloud calls and the step outputs, as GitHub's runner would see."""
+    step = STEPS[name]
+    gcloud = tmp_path / "gcloud"
+    gcloud.write_text(GCLOUD)
+    gcloud.chmod(0o755)
+    calls, output, summary = (tmp_path / part for part in ("calls", "output", "summary"))
+    for file in (calls, output, summary):
+        file.write_text("")
+    # What `shell: bash` runs, and what a step without it gets.
+    options = ["-eo", "pipefail"] if step.get("shell") == "bash" else ["-e"]
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", *options, "-c", step["run"]],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "CALLS": str(calls),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "MCP_SERVICE": "radar-mcp",
+            "AGENT_SERVICE": "radar-agent",
+            "RUNTIME_SA": "runtime",
+            "IMAGE": "image",
+            "SERVICE": "",
+            "DESCRIBE_FAILS": "",
+            **environment,
+        },
+        capture_output=True,
+        text=True,
+    )
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return done.returncode, calls.read_text().splitlines(), outputs
+
+
+def deploy_call(calls):
+    (call,) = [call for call in calls if call.startswith("run deploy ")]
+    return call
+
+
+SERVING = '{"status": {"traffic": [{"percent": 100, "revisionName": "radar-agent-00001"}]}}'
+
+
+@pytest.mark.parametrize(
+    "service, outputs, no_traffic",
+    [
+        ("", {"serving": "", "unproven": "true"}, False),
+        # A service left by a first creation that failed: no revision serves.
+        ('{"status": {}}', {"serving": "", "unproven": "true"}, False),
+        (SERVING, {"serving": "radar-agent-00001"}, True),
+    ],
+)
+def test_agent_gets_no_traffic_only_next_to_a_serving_revision(
+    tmp_path, service, outputs, no_traffic
+):
+    code, calls, written = run_step(
+        tmp_path, "Deploy a candidate revision of the agent", SERVICE=service
+    )
+
+    assert (code, written) == (0, outputs)
+    assert ("--no-traffic" in deploy_call(calls)) == no_traffic
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Deploy a candidate revision of the MCP server", "Deploy a candidate revision of the agent"],
+)
+def test_deploy_stops_when_the_serving_revision_cannot_be_read(tmp_path, name):
+    code, calls, _ = run_step(tmp_path, name, SERVICE=SERVING, DESCRIBE_FAILS="yes")
+
+    assert code != 0
+    assert not [call for call in calls if call.startswith("run deploy ")]
+
+
+def test_failed_first_deploy_of_the_agent_takes_public_access_back(tmp_path):
+    step = STEPS["Undo a failed deploy of the agent"]
+    code, calls, _ = run_step(tmp_path, step["name"], SERVICE=SERVING, SERVING="")
+
+    assert code == 0
+    assert [call for call in calls if "iam-policy-binding" in call] == [
+        "run services remove-iam-policy-binding radar-agent"
+        " --member=allUsers --role=roles/run.invoker --quiet"
+    ]
+    assert not [call for call in calls if "update-traffic" in call]
+    assert "steps.agent.outputs.unproven == 'true'" in step["if"]
+
+
+def test_failed_later_deploy_of_the_agent_goes_back_and_stays_public(tmp_path):
+    code, calls, _ = run_step(
+        tmp_path, "Undo a failed deploy of the agent", SERVICE=SERVING, SERVING="rev-1"
+    )
+
+    assert code == 0
+    assert [call for call in calls if "update-traffic" in call and "rev-1=100" in call]
+    assert not [call for call in calls if "iam-policy-binding" in call]
 
 
 def test_application_refuses_an_empty_token():

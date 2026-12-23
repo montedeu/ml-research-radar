@@ -681,7 +681,7 @@ pause
 stage "Anthropic API keys → Secret Manager"
 say "Two keys from the Anthropic Console: one for extraction, one for the agent (#22)."
 say "deploy.yml hands '$EXTRACTION_KEY_SECRET' to the collect job as ANTHROPIC_API_KEY;"
-say "'$AGENT_KEY_SECRET' is kept for the agent and given to no job yet."
+say "'$AGENT_KEY_SECRET' is read by the service 'radar-agent', which deploy.yml creates."
 step "Billing: prepaid credit on the account, auto-reload off (ceilings in CLAUDE.md)."
 step "If the console offers spend limits per workspace: a workspace per key, limits \$20 and \$5."
 step "API keys → Create key, once for each. Linked account: a service account (it outlives any person's"

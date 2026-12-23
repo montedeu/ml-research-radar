@@ -121,6 +121,7 @@ jobs:
       # header, not a Google identity; the server itself checks the bearer token.
       - name: Deploy a candidate revision of the MCP server
         id: deploy
+        shell: bash # pipefail: a failed describe must not read as "nothing serves"
         run: |
           traffic=()
           if gcloud run services describe "$MCP_SERVICE" >/dev/null 2>&1; then
@@ -180,15 +181,23 @@ jobs:
       # callers send a token, not a Google identity; the service checks it itself.
       - name: Deploy a candidate revision of the agent
         id: agent
+        shell: bash # pipefail: a failed describe must not read as "nothing serves"
         run: |
           mcp_url=$(gcloud run services describe "$MCP_SERVICE" --format='value(status.url)')
-          traffic=()
+          serving=""
           if gcloud run services describe "$AGENT_SERVICE" >/dev/null 2>&1; then
-            traffic=(--no-traffic) # refused when the service is created
             # []?: a service whose creation failed has no traffic list.
             serving=$(gcloud run services describe "$AGENT_SERVICE" --format=json | jq -r \
               '[.status.traffic[]? | select(.percent > 0)] | max_by(.percent) | .revisionName // empty')
-            echo "serving=$serving" >> "$GITHUB_OUTPUT"
+          fi
+          echo "serving=$serving" >> "$GITHUB_OUTPUT"
+          # --no-traffic is refused when the service is created, and a service left by a
+          # failed creation has nothing to keep the traffic on.
+          traffic=()
+          if [[ -n "$serving" ]]; then
+            traffic=(--no-traffic)
+          else
+            echo "unproven=true" >> "$GITHUB_OUTPUT" # nothing to go back to
           fi
           gcloud run deploy "$AGENT_SERVICE" \
             --image "$IMAGE" --args serve-agent \
@@ -220,11 +229,24 @@ jobs:
           python3 scripts/smoke_test.py "$url" --agent
           echo "### Agent live at $url/ask ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
 
+      # With a revision that served before, back to it. Without one (the first deploy, or
+      # after a failed creation) there is nothing to go back to and the service has not
+      # passed the check from outside: it stops being public. The next deploy opens it again.
+      # "unproven" is written only when the deploy step learned that nothing serves; a step
+      # that failed before that changes nothing here.
       - name: Undo a failed deploy of the agent
-        if: (failure() || cancelled()) && steps.agent.outputs.serving != ''
+        if: >-
+          (failure() || cancelled()) &&
+          (steps.agent.outputs.serving != '' || steps.agent.outputs.unproven == 'true')
         env:
           SERVING: ${{ steps.agent.outputs.serving }}
         run: |
-          gcloud run services update-traffic "$AGENT_SERVICE" \
-            --to-revisions "$SERVING=100" --update-tags "candidate=$SERVING" --quiet
-          echo "### Agent deploy failed: still serving $SERVING" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$SERVING" ]]; then
+            gcloud run services update-traffic "$AGENT_SERVICE" \
+              --to-revisions "$SERVING=100" --update-tags "candidate=$SERVING" --quiet
+            echo "### Agent deploy failed: still serving $SERVING" >> "$GITHUB_STEP_SUMMARY"
+          elif gcloud run services describe "$AGENT_SERVICE" >/dev/null 2>&1; then
+            gcloud run services remove-iam-policy-binding "$AGENT_SERVICE" \
+              --member=allUsers --role=roles/run.invoker --quiet
+            echo "### Agent deploy failed: $AGENT_SERVICE is no longer public" >> "$GITHUB_STEP_SUMMARY"
+          fi
