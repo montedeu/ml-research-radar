@@ -9,7 +9,6 @@ import functools
 import json
 import logging
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
@@ -21,6 +20,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from research_radar.mentions import PaperMentions
+from research_radar.named_in import is_named_in
 from research_radar.normalize import normal_form
 from research_radar.papers import text_hash
 from research_radar.settings import (
@@ -36,9 +36,9 @@ from research_radar.stop_list import stop_list
 
 log = logging.getLogger(__name__)
 
-# The rules of docs/annotation-rules.md in the words the model gets. What it is told to copy or
-# leave out, the code checks again when it stores the answer (_store): the pilot listed "machine
-# translation", then an example here, for papers that do not name it.
+# The rules of docs/annotation-rules.md in the words the model gets. Two of them the code checks
+# again when it stores an answer (_store): that the text has the name, and the stop-list. The
+# pilot listed "machine translation", then an example here, for papers that do not name it.
 EXTRACTION_PROMPT = f"""\
 You read the title and abstract of a machine learning paper and list the named entities it \
 mentions. The lists are counted over many papers to see which entities are written about more \
@@ -48,7 +48,8 @@ Each entity has exactly one type:
 - model: a trained model or model family with a release name, such as GPT-4o, Llama 3.1, \
 BERT, Whisper. A trained model the paper introduces under a name is a model too.
 - method: a technique, algorithm, architecture, training or inference procedure, framework, \
-pipeline or agent system with a name, such as LoRA, beam search, Transformer.
+pipeline or agent system with a name, such as LoRA, beam search, Transformer. If it has a \
+release name and weights of its own, it is a model, not a method.
 - dataset: a named dataset, corpus or benchmark, such as MMLU, GSM8K, Common Crawl. A \
 benchmark is a dataset, not a task.
 - task: a problem that systems are built for or evaluated on, such as coreference resolution \
@@ -66,9 +67,9 @@ terms. Never list these, in the singular or the plural: {", ".join(stop_list())}
 
 How to write the spelling:
 - Copy it from the text exactly, keeping its capitals, hyphens and number.
-- Take the name without qualifiers of language, domain, size or tuning: from "low-resource \
-Kazakh keyphrase extraction" take "keyphrase extraction", from "Llama-3.1-8B-Instruct" take \
-"Llama-3.1". A version is part of the name: "Llama 3.1", not "Llama".
+- Take the name without qualifiers of language, domain or size: from "low-resource Kazakh \
+keyphrase extraction" take "keyphrase extraction", from "Llama 3.1 8B" take "Llama 3.1". A \
+version is part of the name: "Llama 3.1", not "Llama".
 - If the text uses several spellings of one entity, list each spelling once, with the same \
 type. When it introduces an abbreviation, as in "low-rank adaptation (LoRA)", list the \
 abbreviation with the full form as its expansion, and the full form as an entry of its own. \
@@ -616,12 +617,17 @@ def _store_batch(
         return Counter(incomplete=len(sent) - len(answered))
     # Shared locks keep an abstract from changing between this check and the commit. They
     # come after the check above, so a batch that is not stored holds nothing of the papers.
+    # The text is None for a paper stored again since the send: its title may be another one
+    # now, and names cannot be looked for in a title that is gone.
     current = {
-        arxiv_id: (abstract_hash, f"{title}\n{abstract}")
-        for arxiv_id, abstract_hash, title, abstract in connection.execute(
-            "SELECT arxiv_id, abstract_hash, title, abstract FROM paper"
-            " WHERE arxiv_id = ANY(%s) FOR SHARE",
-            (list(sent),),
+        arxiv_id: (abstract_hash, text)
+        for arxiv_id, abstract_hash, text in connection.execute(
+            "SELECT p.arxiv_id, p.abstract_hash,"
+            "       CASE WHEN p.updated_at <= b.submitted_at"
+            "            THEN p.title || E'\\n' || p.abstract END"
+            "  FROM paper p, extraction_batch b"
+            " WHERE p.arxiv_id = ANY(%s) AND b.id = %s FOR SHARE OF p",
+            (list(sent), batch_id),
         ).fetchall()
     }
     counter: Counter = Counter()
@@ -641,7 +647,7 @@ def _store_batch(
             # rejects ("errored") count toward giving up; expired and canceled ones say
             # nothing about the paper.
             outcome = result.unanswered or "invalid"
-        elif current.get(result.arxiv_id, ("", ""))[0] != sent[result.arxiv_id]:
+        elif current.get(result.arxiv_id, (None, None))[0] != sent[result.arxiv_id]:
             # The abstract changed after the send; a batch sent for the newer one may be
             # stored already, and this answer must not replace it.
             counter["stale"] += 1
@@ -667,22 +673,12 @@ def _store_batch(
     return +counter  # drops zero counts
 
 
-_FOLD = str.maketrans(dict.fromkeys("-‐‑–—−", " "))
-
-
-def _folded(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().translate(_FOLD).split())
-
-
-def is_named_in(spelling: str, text: str) -> bool:
-    """Whether the text has the spelling as whole words: case, dashes and spaces aside. A
-    singular given for a plural counts; a version cut short ("Llama 3" of "Llama 3.1") does not."""
-    name = re.escape(_folded(spelling))
-    return bool(name) and re.search(rf"(?<!\w){name}(?:e?s)?(?!\w|\.\d)", _folded(text)) is not None
-
-
 def _store(
-    connection: psycopg.Connection, run_id: int, sent_hash: str, text: str, result: ExtractionResult
+    connection: psycopg.Connection,
+    run_id: int,
+    sent_hash: str,
+    text: str | None,
+    result: ExtractionResult,
 ) -> Counter:
     """Marks the paper done in the run and replaces its mentions.
 
@@ -715,7 +711,7 @@ def _store(
         form = normal_form(mention.spelling)
         if not form:
             continue
-        if not is_named_in(mention.spelling, text):
+        if text is not None and not is_named_in(mention.spelling, text):
             counts["not_in_text"] += 1
             continue
         if form in stop_list():

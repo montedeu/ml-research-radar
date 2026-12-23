@@ -7,8 +7,9 @@ import pytest
 from fakes import FakeModel
 
 from research_radar import extraction
-from research_radar.extraction import ExtractionResult, is_named_in
+from research_radar.extraction import ExtractionResult
 from research_radar.mentions import PaperMentions
+from research_radar.named_in import is_named_in
 from research_radar.papers import text_hash
 from research_radar.settings import EXTRACTION_MODEL
 from research_radar.stop_list import read_stop_list, stop_list
@@ -91,6 +92,52 @@ def test_the_prompt_names_every_term_of_the_list():
     assert "large language model" in stop_list()
     for term in stop_list():
         assert term in extraction.EXTRACTION_PROMPT
+
+
+@pytest.mark.parametrize(
+    ("spelling", "text"),
+    [
+        ("k-means", "we use $k$-means"),
+        ("Llama 3", "Llama~3 is used"),
+        ("π0", "we fine-tune $\\pi_0$ on"),
+        ("τ-bench", "on $\\tau$-bench and"),
+        ("Contrastive Decoding", "\\textbf{C}ontrastive \\textbf{D}ecoding"),
+        ("SCOPE", "we present \\textsc{Scope}, a"),
+        ("Mistral-v0.3", "with Mistral-7B-v0.3 as"),
+        ("BERT", "BERT_large and"),
+        ("LLMs", "an LLM is"),
+        ("story analogy", "proportional and story analogies"),
+        ("Diffusion Transformer", "diffusion\ntransformers"),
+        ("C++", "programs in C++ and"),
+    ],
+)
+def test_markup_sizes_and_number_do_not_hide_a_name(spelling, text):
+    assert is_named_in(spelling, text)
+
+
+@pytest.mark.parametrize(
+    ("spelling", "text"), [("Pi", "apple pies"), ("cod", "codes"), ("Mistral-v0.3", "Mistral-v0.2")]
+)
+def test_a_short_name_is_not_found_inside_another_word(spelling, text):
+    assert not is_named_in(spelling, text)
+
+
+def test_names_are_kept_when_the_title_may_have_changed_since_the_send(database_url):
+    """The answer is about the title that was sent; the stored one names something else."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            "INSERT INTO paper (arxiv_id, version, title, abstract, abstract_hash, authors,"
+            " primary_category, first_version_date, arxiv_updated_at)"
+            " VALUES ('2511.00001', 1, 'LoRA again', 'An abstract.', 'h', '[]', 'cs.CL',"
+            " '2025-11-03', '2025-11-03')"
+        )
+        lora = PaperMentions(mentions=[{"entity_type": "method", "spelling": "LoRA"}])
+        model = FakeModel(ExtractionResult("2511.00001", lora, 10, 5))
+        run_id = extraction.start_run(connection, model=EXTRACTION_MODEL)
+        batch_id = extraction.submit(connection, model, run_id, ["2511.00001"])
+        connection.execute("UPDATE paper SET title = 'Adapters', updated_at = now()")
+
+        assert extraction.collect(connection, model, batch_id) == Counter(extracted=1, mentions=1)
 
 
 @pytest.mark.parametrize("text", ["LLM\n", "large-language model\n", "llm\n# again\nllm\n"])

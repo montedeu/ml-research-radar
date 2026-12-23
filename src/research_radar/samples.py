@@ -17,6 +17,7 @@ import psycopg
 from research_radar import extraction
 from research_radar.database import require_direct
 from research_radar.extraction import ModelClient, RequestConfig
+from research_radar.named_in import is_named_in
 from research_radar.settings import EXTRACTION_BATCH_SIZE, EXTRACTION_CEILING_USD
 
 log = logging.getLogger(__name__)
@@ -267,10 +268,13 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
         f"{arxiv_id}: {spelling}"
         for arxiv_id, spelling, text in connection.execute(
             "SELECT m.arxiv_id, m.spelling, p.title || E'\\n' || p.abstract FROM mention m"
-            " JOIN paper p USING (arxiv_id) WHERE m.run_id = %s ORDER BY 1, 2",
+            " JOIN paper_extraction x USING (run_id, arxiv_id)"
+            # Only where the text is still the one that was read.
+            " JOIN paper p ON p.arxiv_id = m.arxiv_id AND p.abstract_hash = x.abstract_hash"
+            " WHERE m.run_id = %s AND p.updated_at <= x.extracted_at ORDER BY 1, 2",
             (run_id,),
         )
-        if not extraction.is_named_in(spelling, text)
+        if not is_named_in(spelling, text)
     ]
     lines.append(f"Stored spellings that are not in the paper's text: {len(made_up)}")
     lines += made_up[:50]

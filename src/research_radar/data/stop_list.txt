@@ -6,12 +6,17 @@
 llm
 large language model
 language model
+lm
+lms
 pre trained language model
+pretrained language model
 plm
 small language model
 slm
 multimodal large language model
+multi modal large language model
 multimodal llm
+multi modal llm
 mllm
 vision language model
 vlm
@@ -30,6 +35,7 @@ machine learning
 deep learning
 artificial intelligence
 ai
+ais
 generative ai
 computer vision
 computational linguistic

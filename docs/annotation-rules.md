@@ -20,12 +20,12 @@
 | `dataset` | датасет, корпус или бенчмарк с именем; бенчмарк — не задача |
 | `task` | проблема, которую решают или на которой оценивают |
 
-У одного имени в одной статье один тип.
+Если у сущности есть имя релиза и свои веса, это модель, а не метод. У одного имени в одной статье один тип.
 
 ## Граница имени
 
 - Написание копируется из текста: регистр, дефисы, число.
-- Уточнения языка, домена, размера и дообучения отбрасываются: «Llama-3.1-8B-Instruct» → «Llama-3.1».
+- Уточнения языка, домена и размера отбрасываются: «Llama 3.1 8B» → «Llama 3.1». Другие части имени остаются: «Llama-3.1-Instruct».
 - Версия остаётся: «Llama 3.1», а не «Llama».
 - Если введена аббревиатура, размечаются и она (полная форма — в `expansion`), и полная форма отдельной строкой.
 
@@ -45,7 +45,7 @@
 
 | Статья | В тексте | Разметка | Почему |
 |---|---|---|---|
-| 2511.09396 | «the Llama-3.1-Instruct model and a Basque-adapted variant called Latxa» | `model` Llama-3.1; `model` Latxa | дообучение отброшено, версия осталась |
+| 2511.09396 | «the Llama-3.1-Instruct model and a Basque-adapted variant called Latxa» | `model` Llama-3.1-Instruct; `model` Latxa | «Instruct» — не язык, не домен и не размер, поэтому остаётся |
 | 2511.09396 | «Multimodal Large Language Models» | ничего | класс моделей, стоп-список |
 | 2512.00496 | «a multimodal and multilingual architecture, CACARA, trained through emergent alignment learning» | `model` CACARA; `method` emergent alignment learning | обученная модель с именем и названный способ обучения |
 | 2512.02251 | «(CAIRNS), a framework that enables experts…» | `method` CAIRNS | фреймворк, а не модель |
