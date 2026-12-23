@@ -18,7 +18,6 @@ from research_radar import database, extraction, runs
 from research_radar.extraction import (
     DEFAULT_CONFIG,
     BudgetExceeded,
-    ExtractionRequest,
     ModelClient,
     RequestConfig,
 )
@@ -109,7 +108,7 @@ def _prepare(
     def result(status: str, ids: list[str] = (), **fields) -> tuple[FullRunPlan, list[str]]:
         estimated = Decimal(0)
         if ids:
-            requests = _requests(connection, ids)
+            requests = extraction.requests_for(connection, ids)
             input_tokens = client.count_tokens(requests, model=model, config=config)
             # The output is counted at the cap for every paper, as submit does.
             estimated = extraction.estimate_usd(
@@ -183,16 +182,6 @@ def _sending(connection: psycopg.Connection, run_id: int) -> int:
         "SELECT count(*) FROM extraction_batch WHERE run_id = %s AND status = 'sending'",
         (run_id,),
     ).fetchone()[0]
-
-
-def _requests(connection: psycopg.Connection, ids: list[str]) -> list[ExtractionRequest]:
-    rows = {
-        row[0]: ExtractionRequest(*row)
-        for row in connection.execute(
-            "SELECT arxiv_id, title, abstract FROM paper WHERE arxiv_id = ANY(%s)", (ids,)
-        )
-    }
-    return [rows[i] for i in ids]
 
 
 def run(
