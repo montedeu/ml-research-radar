@@ -109,6 +109,15 @@ def test_the_prompt_names_every_term_of_the_list():
         ("story analogy", "proportional and story analogies"),
         ("Diffusion Transformer", "diffusion\ntransformers"),
         ("C++", "programs in C++ and"),
+        ("GSM8K", r"We pay \$0.5 per task on GSM8K, versus \$2 before."),
+        ("Llama 3.1", "costs $5 while Llama 3.1 costs $10"),
+        ("Gaussian Splatting", r"$\textit{3D Gaussian Splatting}$ is"),
+        ("Mixtral-Instruct", "Mixtral-8x7B-Instruct"),
+        ("Schrödinger bridge", r"the Schr\"odinger bridge"),
+        ("Schrödinger bridge", r"the Schr{\"o}dinger bridge"),
+        ("Poincaré embedding", r"Poincar\'e embeddings"),
+        ("bias", "social biases"),
+        ("LoRA$^2$", "we call it LoRA$^2$."),
     ],
 )
 def test_markup_sizes_and_number_do_not_hide_a_name(spelling, text):

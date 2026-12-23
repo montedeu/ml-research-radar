@@ -18,10 +18,16 @@ multi modal large language model
 multimodal llm
 multi modal llm
 mllm
+multimodal language model
+multi modal language model
+large multimodal model
+lmm
 vision language model
 vlm
 large vision language model
 lvlm
+audio language model
+large audio language model
 large reasoning model
 lrm
 reasoning model
@@ -41,6 +47,7 @@ computer vision
 computational linguistic
 neural network
 deep neural network
+dnn
 
 # Words for any task or any setup.
 reasoning

@@ -269,9 +269,14 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
         for arxiv_id, spelling, text in connection.execute(
             "SELECT m.arxiv_id, m.spelling, p.title || E'\\n' || p.abstract FROM mention m"
             " JOIN paper_extraction x USING (run_id, arxiv_id)"
-            # Only where the text is still the one that was read.
+            # Only where the text is still the one that was sent, as _store_batch tells it.
             " JOIN paper p ON p.arxiv_id = m.arxiv_id AND p.abstract_hash = x.abstract_hash"
-            " WHERE m.run_id = %s AND p.updated_at <= x.extracted_at ORDER BY 1, 2",
+            " WHERE m.run_id = %s AND p.updated_at <= ("
+            "   SELECT max(b.submitted_at) FROM extraction_batch b"
+            "     JOIN extraction_batch_paper bp ON bp.batch_id = b.id"
+            "    WHERE b.run_id = m.run_id AND bp.arxiv_id = m.arxiv_id"
+            "      AND bp.outcome = 'extracted')"
+            " ORDER BY 1, 2",
             (run_id,),
         )
         if not is_named_in(spelling, text)
