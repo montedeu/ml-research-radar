@@ -2,6 +2,8 @@
 
 import hmac
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 
 import psycopg
@@ -15,8 +17,11 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from research_radar.database import connect
+from research_radar.growth import DEFAULT_WINDOW_DAYS
 from research_radar.history_summary import HistorySummary, history_summary
 from research_radar.job_log import JobRun, error_summary, latest_runs
+from research_radar.rising import Direction, EntityType, RisingResult
+from research_radar.rising import rising_entities as rising_entities_in_database
 from research_radar.search import BadRequest, SearchResult
 from research_radar.search import search_papers as search_papers_in_database
 
@@ -28,9 +33,11 @@ server = MCPServer(
         "Answers which methods, models, tasks and datasets rise and fade in arXiv ML papers. "
         "An independent project, not endorsed by arXiv. "
         "Tools: service_status (what the database holds), search_papers (find papers by "
-        "text, entity, slice and dates). Every answer of a search starts with a header "
-        "giving the date of calculation, the extraction run, the processed history's end, "
-        "the dictionary's date and the caveats of the service."
+        "text, entity, slice and dates), rising_entities (entities of a slice that rise, "
+        "are new or fade between two adjacent windows). Every answer of search_papers and "
+        "rising_entities starts with a header giving the date of calculation, the "
+        "extraction run, the processed history's end, the dictionary's date and the "
+        "caveats of the service."
     ),
 )
 
@@ -95,6 +102,22 @@ class SearchUnavailable(Exception):
     """The database cannot be read. The message is the error type and SQLSTATE only."""
 
 
+@contextmanager
+def _reading() -> Iterator[psycopg.Connection]:
+    """A connection for an answer with a header: one snapshot for the header and the body,
+    and the errors as a client should see them."""
+    try:
+        with connect() as connection:
+            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            connection.read_only = True
+            yield connection
+    except BadRequest as error:
+        # The framework shows a client only a ToolError's text.
+        raise ToolError(str(error)) from None
+    except psycopg.Error as error:
+        raise SearchUnavailable(error_summary(error)) from None
+
+
 @server.tool()
 def search_papers(
     query: str | None = None,
@@ -120,26 +143,60 @@ def search_papers(
     date and the service's caveats. An empty list comes with `message` saying why. A
     `date_from` after `date_to`, or a limit outside 1 to 100, fails with an explanation.
     """
-    try:
-        with connect() as connection:
-            # One snapshot for the header and the list.
-            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-            connection.read_only = True
-            return search_papers_in_database(
-                connection,
-                query=query,
-                entity=entity,
-                category=category,
-                date_from=date_from,
-                date_to=date_to,
-                limit=limit,
-                as_of=as_of,
-            )
-    except BadRequest as error:
-        # The framework shows a client only a ToolError's text.
-        raise ToolError(str(error)) from None
-    except psycopg.Error as error:
-        raise SearchUnavailable(error_summary(error)) from None
+    with _reading() as connection:
+        return search_papers_in_database(
+            connection,
+            query=query,
+            entity=entity,
+            category=category,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+            as_of=as_of,
+        )
+
+
+@server.tool()
+def rising_entities(
+    category: str = "cs.CL",
+    entity_type: EntityType | None = None,
+    direction: Direction = "rising",
+    window_days: int = DEFAULT_WINDOW_DAYS,
+    as_of: date | None = None,
+    limit: int = 10,
+) -> RisingResult:
+    """Which methods, models, tasks and datasets of a slice rise, are new or fade.
+
+    Two adjacent windows of `window_days` days are compared: the last one ends on `as_of`
+    (default: yesterday, UTC), the previous one ends the day before the last one starts. A
+    share is the papers of the slice mentioning the entity, divided by the papers of the
+    slice the current extraction run has processed, in the same window. `direction`:
+    `rising` (enough mentions in the last window and a higher share than before), `new`
+    (enough mentions in the last window and almost none before; no ratio), `fading` (enough
+    mentions in the previous window and a lower share now). `min_mentions` and
+    `new_max_previous` in the answer are the thresholds used. `entity_type` keeps one type;
+    `limit` is 1 to 50; `total` is how many entities fit before the limit.
+
+    Each entity has its canonical name, its most frequent spelling in the run
+    (`display_name`), type, mentions, papers and shares of both windows, the ratio of the
+    shares and up to five of its latest papers of the slice up to `as_of`. Entities come
+    with the largest ratio first (rising), the most mentions first (new) or the smallest
+    ratio first (fading). The answer starts with the common header and names both windows.
+
+    An empty list comes with `message` saying why. A window longer than half of the
+    processed history is not computed: `max_window_days` gives the longest one available.
+    A `window_days` below 1, or a limit outside 1 to 50, fails with an explanation.
+    """
+    with _reading() as connection:
+        return rising_entities_in_database(
+            connection,
+            category=category,
+            entity_type=entity_type,
+            direction=direction,
+            window_days=window_days,
+            as_of=as_of,
+            limit=limit,
+        )
 
 
 @server.custom_route(HEALTH_PATH, methods=["GET"])
