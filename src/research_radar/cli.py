@@ -2,19 +2,23 @@
 
 import argparse
 import logging
+from datetime import date
 from pathlib import Path
 
-from research_radar.frequencies import DEFAULT_CATEGORY, DEFAULT_LIMIT
+from research_radar.frequencies import DEFAULT_CATEGORY, DEFAULT_EXAMPLES, DEFAULT_LIMIT
 
 COMMANDS = {
     "migrate": "apply schema migrations up to the latest",
     "load-synonyms": "load the synonym dictionary file into the database, recording a version",
     "collect": "store the papers arXiv published or revised since the last run",
     "daily": "collect, then collect the sent batches and send the new papers to extraction",
+    "extract": "the extraction step of the daily job alone: no request to arXiv",
     "backfill": "store the history of every slice, resuming where it stopped",
     "check-jobs": "fail unless a collection job could start (no request to arXiv)",
     "frequencies": "write the shares of the top entities of an extraction run to a Markdown file",
     "full-run": "estimate and, with --confirm, send the whole history to extraction (paid)",
+    "sample-run": "estimate and, with --confirm, send a sample of the history (paid)",
+    "run-report": "print what an extraction run cost and returned, and compare it with another",
     "abandon-batch": "give up a batch stuck in 'sending' or 'submitted' (its cost stays spent)",
     "measure": "compare an extraction run with the gold set and log the measurement",
     "measurements": "print the latest 'before' and 'after' measurements of extraction quality",
@@ -26,6 +30,13 @@ def _positive(text: str) -> int:
     number = int(text)
     if number < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def _count(text: str) -> int:
+    number = int(text)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must not be negative")
     return number
 
 
@@ -81,17 +92,46 @@ def main(argv: list[str] | None = None) -> None:
         help="the limit on papers read by the collection step; raise it after the job was "
         "down for long",
     )
-    parsers["daily"].add_argument(
-        "--max-extract-papers",
-        type=_positive,
-        help="the limit on papers sent to extraction in this run; raise it after a full run "
-        "was switched to",
-    )
+    for name in ("daily", "extract"):
+        parsers[name].add_argument(
+            "--max-extract-papers",
+            type=_positive,
+            help="the limit on papers sent to extraction in this run; raise it after a full run "
+            "was switched to",
+        )
     frequencies = parsers["frequencies"]
     frequencies.add_argument("--run", type=_positive, required=True, help="the extraction run id")
     frequencies.add_argument("--category", default=DEFAULT_CATEGORY, help="the slice")
     frequencies.add_argument("--limit", type=_positive, default=DEFAULT_LIMIT, help="rows")
-    frequencies.add_argument("--out", type=Path, required=True, help="the Markdown file to write")
+    frequencies.add_argument(
+        "--examples", type=_count, default=DEFAULT_EXAMPLES, help="example abstracts per row"
+    )
+    frequencies.add_argument(
+        "--out", type=Path, required=True, help="the Markdown file to write, or - to print it"
+    )
+    sample = parsers["sample-run"]
+    sample.add_argument("--papers", type=_positive, required=True, help="papers in the sample")
+    sample.add_argument(
+        "--seed", required=True, help="any text; the same one picks the same papers"
+    )
+    sample.add_argument(
+        "--through",
+        type=date.fromisoformat,
+        required=True,  # a default that moves with the day would make a repeat a new sample
+        help="the last paper date the sample may contain (YYYY-MM-DD)",
+    )
+    sample.add_argument(
+        "--no-reasoning", action="store_true", help="switch the model's reasoning off"
+    )
+    sample.add_argument(
+        "--confirm", action="store_true", help="send; without it only the estimate is shown"
+    )
+    run_report = parsers["run-report"]
+    run_report.add_argument("--run", type=_positive, required=True, help="the extraction run id")
+    run_report.add_argument("--against", type=_positive, help="another run to compare it with")
+    run_report.add_argument(
+        "--show", type=_count, default=0, help="with --against: papers to print the difference of"
+    )
     parsers["full-run"].add_argument(
         "--confirm", action="store_true", help="send; without it only the estimate is shown"
     )
@@ -168,6 +208,14 @@ def main(argv: list[str] | None = None) -> None:
                 failed = True
         if failed:
             raise SystemExit(1)
+    elif args.command == "extract":
+        from research_radar import daily_extraction, extraction
+        from research_radar.settings import EXTRACTION_DAILY_MAX_PAPERS
+
+        daily_extraction.run(
+            client_factory=extraction.AnthropicModelClient,
+            max_papers=args.max_extract_papers or EXTRACTION_DAILY_MAX_PAPERS,
+        )
     elif args.command == "check-jobs":
         from research_radar import collect
 
@@ -181,9 +229,16 @@ def main(argv: list[str] | None = None) -> None:
 
         with database.connect() as connection:
             table = frequencies.top_entities(
-                connection, args.run, category=args.category, limit=args.limit
+                connection,
+                args.run,
+                category=args.category,
+                limit=args.limit,
+                examples=args.examples,
             )
-        frequencies.write_table(table, args.out)
+        if str(args.out) == "-":
+            print(frequencies.render_table(table))
+        else:
+            frequencies.write_table(table, args.out)
     elif args.command == "full-run":
         from research_radar import database, extraction, full_run
         from research_radar.settings import EXTRACTION_MODEL
@@ -207,6 +262,40 @@ def main(argv: list[str] | None = None) -> None:
                 raise SystemExit(f"error: {error}") from error
         if plan.refused:
             raise SystemExit(1)
+    elif args.command == "sample-run":
+        from research_radar import database, extraction, samples
+        from research_radar.settings import EXTRACTION_MODEL
+
+        with database.connect(database.direct_url(database.database_url())) as connection:
+            # The extraction steps refuse a connection with a transaction open.
+            connection.autocommit = True
+            try:
+                samples.send(
+                    connection,
+                    extraction.AnthropicModelClient(),
+                    samples.Sample(args.papers, args.seed, args.through),
+                    model=EXTRACTION_MODEL,
+                    config=extraction.RequestConfig(reasoning=not args.no_reasoning),
+                    confirm=args.confirm,
+                )
+            except (
+                extraction.BudgetExceeded,
+                extraction.BatchRejected,
+                extraction.AbstractsKeepChanging,
+                ValueError,
+            ) as error:
+                raise SystemExit(f"error: {error}") from error
+    elif args.command == "run-report":
+        from research_radar import database, samples
+
+        with database.connect() as connection:
+            try:
+                print(samples.report(connection, args.run))
+                if args.against:
+                    print(samples.report(connection, args.against))
+                    print(samples.compare(connection, args.run, args.against, show=args.show))
+            except ValueError as error:
+                raise SystemExit(f"error: {error}") from error
     elif args.command == "abandon-batch":
         from research_radar import database, extraction
 
