@@ -7,7 +7,7 @@ import os
 import time
 from collections import deque
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx2
 import uvicorn
@@ -37,6 +37,14 @@ class Question(BaseModel):
         if len(question) > AGENT_MAX_QUESTION_CHARS:
             raise ValueError(f"the question is longer than {AGENT_MAX_QUESTION_CHARS} characters")
         return question
+
+    @field_validator("as_of")
+    @classmethod
+    def _not_ahead(cls, as_of: date | None) -> date | None:
+        today = datetime.now(UTC).date()
+        if as_of is not None and as_of > today:
+            raise ValueError(f"as_of {as_of} is after today, {today} (UTC)")
+        return as_of
 
 
 class MinuteLimit:
@@ -75,6 +83,11 @@ def application(
     limit = MinuteLimit(AGENT_REQUESTS_PER_MINUTE, clock)
 
     async def ask(request: Request) -> Response:
+        # A page on another site can post a form or plain text here without asking the
+        # browser first; JSON it cannot.
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            return JSONResponse({"error": "Content-Type must be application/json"}, status_code=415)
         try:
             asked = Question.model_validate_json(await request.body())
         except ValidationError as error:

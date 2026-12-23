@@ -13,13 +13,6 @@ from research_radar.settings import CATEGORIES
 # only for the same text.
 _DOCUMENT = "to_tsvector('english', p.title || ' ' || p.abstract)"
 _TEXT_QUERY = "websearch_to_tsquery('english', %(query)s)"
-# The name a normal form is counted under: the same rule as the paper_entity view
-# (ADR 0002), so the rule lives in SQL once.
-_CANONICAL = (
-    "(SELECT coalesce(s.canonical_name, f.normal_form)"
-    " FROM (SELECT %(form)s::text AS normal_form) f"
-    " LEFT JOIN synonym s ON s.normal_form = f.normal_form)"
-)
 
 
 class BadRequest(ValueError):
@@ -33,6 +26,36 @@ class PaperHit(BaseModel):
     url: str
 
 
+def searchable_form(entity: str) -> str:
+    """The normal form of an entity asked for. Raises BadRequest for a name without letters
+    or digits: the normal form keeps symbols, so "???" is not empty."""
+    form = normal_form(entity)
+    if not any(character.isalnum() for character in form):
+        raise BadRequest(f"entity {entity!r} has no letters or digits to search for")
+    return form
+
+
+def canonical_names(connection: psycopg.Connection, form: str) -> list[str]:
+    """The canonical names a normal form asked for stands for.
+
+    A key of the dictionary stands for the name the dictionary gives it (ADR 0002). Any
+    other form stands for itself, as in the paper_entity view, and for every name of the
+    dictionary with the same normal form: an answer gives that name, and asking by it must
+    find the entity. Which of the names the run mentions is for the caller's query to tell.
+    """
+    row = connection.execute(
+        "SELECT canonical_name FROM synonym WHERE normal_form = %s", (form,)
+    ).fetchone()
+    if row:
+        return [row[0]]
+    same = {
+        name
+        for (name,) in connection.execute("SELECT DISTINCT canonical_name FROM synonym")
+        if normal_form(name) == form
+    }
+    return [form, *sorted(same - {form})]
+
+
 class SearchResult(BaseModel):
     header: ResponseHeader
     papers: list[PaperHit]
@@ -43,15 +66,15 @@ class SearchResult(BaseModel):
 def build_query(
     *,
     query: str | None,
-    entity: str | None,
+    entity: list[str] | None,
     category: str,
     date_from: date | None,
     date_to: date | None,
     limit: int,
     run: int | None = None,
 ) -> tuple[str, dict]:
-    """The search as SQL and its parameters. `entity` is a normal form, looked up under its
-    canonical name in the mentions of `run`."""
+    """The search as SQL and its parameters. `entity` is the canonical names of the entity
+    asked for, looked up in the mentions of `run`."""
     where = [
         "EXISTS (SELECT 1 FROM paper_category c"
         " WHERE c.arxiv_id = p.arxiv_id AND c.category = %(category)s)"
@@ -65,9 +88,9 @@ def build_query(
     if entity is not None:
         where.append(
             "EXISTS (SELECT 1 FROM paper_entity e WHERE e.run_id = %(run)s"
-            " AND e.arxiv_id = p.arxiv_id AND e.canonical_name = " + _CANONICAL + ")"
+            " AND e.arxiv_id = p.arxiv_id AND e.canonical_name = ANY(%(names)s))"
         )
-        params.update(run=run, form=entity)
+        params.update(run=run, names=entity)
     if date_from is not None:
         where.append("p.first_version_date >= %(date_from)s")
         params["date_from"] = date_from
@@ -103,11 +126,7 @@ def search_papers(
         raise BadRequest(f"limit must be from 1 to 100, got {limit}")
     if date_from and date_to and date_from > date_to:
         raise BadRequest(f"date_from {date_from} is after date_to {date_to}")
-    form = None
-    if entity is not None:
-        form = normal_form(entity)
-        if not form:
-            raise BadRequest(f"entity {entity!r} has no letters or digits to search for")
+    form = None if entity is None else searchable_form(entity)
     header = response_header(connection, as_of=as_of)
 
     def empty(message: str) -> SearchResult:
@@ -119,14 +138,16 @@ def search_papers(
     query = (query or "").strip() or None
     if query is not None and _is_empty_text_query(connection, query):
         return empty(f"The text {query!r} has no searchable words (only stop words or symbols).")
+    names = None
     if form is not None:
         if header.extraction_run is None:
             return empty("No extraction run is current yet, so entities cannot be searched.")
-        if not _is_mentioned(connection, header.extraction_run, form):
+        names = canonical_names(connection, form)
+        if not _is_mentioned(connection, header.extraction_run, names):
             return empty(f"The current run has no mention of {entity!r}.")
     sql, params = build_query(
         query=query,
-        entity=form,
+        entity=names,
         category=category,
         date_from=date_from,
         # Papers dated after the day of calculation are not part of the answer.
@@ -150,12 +171,12 @@ def _is_empty_text_query(connection: psycopg.Connection, query: str) -> bool:
     return nodes == 0
 
 
-def _is_mentioned(connection: psycopg.Connection, run: int, form: str) -> bool:
+def _is_mentioned(connection: psycopg.Connection, run: int, names: list[str]) -> bool:
     return (
         connection.execute(
             "SELECT 1 FROM paper_entity WHERE run_id = %(run)s"
-            " AND canonical_name = " + _CANONICAL + " LIMIT 1",
-            {"run": run, "form": form},
+            " AND canonical_name = ANY(%(names)s) LIMIT 1",
+            {"run": run, "names": names},
         ).fetchone()
         is not None
     )

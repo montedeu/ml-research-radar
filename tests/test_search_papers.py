@@ -163,6 +163,27 @@ def test_entity_in_any_spelling_finds_papers_of_the_current_run(client, world):
     assert ids(found(client, entity="lora")) == ["2511.00002"]
 
 
+def test_entity_search_finds_a_canonical_name_the_dictionary_has_no_key_for(
+    client, connection, world
+):
+    connection.execute("DELETE FROM synonym WHERE normal_form = 'retrieval augmented generation'")
+    add_paper(connection, "2511.00008", "Survey", "A survey.", "2025-11-12")
+    mark_done(connection, world, "2511.00008", RAG)
+
+    # Papers of both names: the one the dictionary gives "RAG" and the full name as written.
+    assert ids(found(client, entity=RAG)) == ["2511.00008", "2511.00001"]
+    connection.execute("DELETE FROM paper WHERE arxiv_id = '2511.00008'")
+    assert ids(found(client, entity=RAG)) == ["2511.00001"]
+
+
+@pytest.mark.parametrize("entity", ["???", "--", "!"])
+def test_an_entity_without_letters_or_digits_is_an_error(client, world, entity):
+    result = search_tool(client, entity=entity)
+
+    assert result["isError"]
+    assert "letters or digits" in result["content"][0]["text"]
+
+
 def test_entity_search_ignores_other_runs(client, connection, world):
     other = start_run(connection, model=EXTRACTION_MODEL)
     mark_done(connection, other, "2511.00001", "LoRA")
