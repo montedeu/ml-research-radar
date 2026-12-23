@@ -276,6 +276,136 @@ has_secret() {
              --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null)" ]]
 }
 
+# secret_sha NAME prints the sha256 of the latest version of the secret NAME, nothing when
+# there is no version, and fails when it can't be read. The value only passes through the
+# pipe. Line ends are dropped: a key added by hand with echo carries one.
+secret_sha() {
+  local name="$1" sha versions
+  if sha=$(gcloud secrets versions access latest --secret="$name" --project="$GCP_PROJECT_ID" 2>/dev/null |
+             tr -d '\r\n' | sha256sum | cut -d' ' -f1); then
+    printf '%s\n' "$sha"
+    return
+  fi
+  # has_secret would not do here: it reads a failed listing as "no key".
+  if versions=$(gcloud secrets versions list "$name" --project="$GCP_PROJECT_ID" \
+                  --filter=state=ENABLED --limit=1 --format='value(name)' 2>&1); then
+    [[ -z "$versions" ]]
+  else
+    [[ "$versions" == *NOT_FOUND* ]]
+  fi
+}
+
+# Step 11: stores the two Anthropic keys. It turns away a new key that the other secret
+# already holds, as far as that secret can be read: with one key in both, their
+# separate spend ceilings would not hold.
+store_anthropic_keys() {
+  local ANTHROPIC_SECRET ANTHROPIC_KEY="" KEY_SHA="" ANSWER CODE MESSAGE SKIP_KEY REPLACING CHECK_MODEL
+  # Hashes only: the extraction key stored in this run, and the key the new one must differ from.
+  local FIRST_KEY_SHA="" OTHER_SECRET OTHER_SHA OTHER_READ STORED=0
+  # The key is checked with the model the job uses (and the agent, both Haiku per CLAUDE.md).
+  CHECK_MODEL=$(sed -n 's/^EXTRACTION_MODEL = "\([^"]*\)"$/\1/p' src/research_radar/settings.py)
+  [[ -n "$CHECK_MODEL" ]] || { warn "EXTRACTION_MODEL not found in settings.py; checking keys with claude-haiku-5-5."; CHECK_MODEL=claude-haiku-5-5; }
+  for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
+    SKIP_KEY=0
+    REPLACING=0
+    if has_secret "$ANTHROPIC_SECRET"; then
+      say "Secret $ANTHROPIC_SECRET already holds a key."
+      confirm "Replace it?" && REPLACING=1 || SKIP_KEY=1
+    fi
+    if (( ! SKIP_KEY )); then
+      OTHER_SECRET=$AGENT_KEY_SECRET OTHER_SHA="" OTHER_READ=0
+      [[ "$ANTHROPIC_SECRET" == "$AGENT_KEY_SECRET" ]] &&
+        OTHER_SECRET=$EXTRACTION_KEY_SECRET OTHER_SHA=$FIRST_KEY_SHA
+      while :; do
+        ask_secret ANTHROPIC_KEY "Paste the key for $ANTHROPIC_SECRET (hidden, Enter skips):"
+        if [[ -z "$ANTHROPIC_KEY" ]]; then
+          warn "Skipped $ANTHROPIC_SECRET."
+          SKIP_KEY=1
+          break
+        fi
+        # Key types carry their own prefix (sk-ant-api…, sk-ant-usr…, …); the API call below is the
+        # real check. Admin keys and OAuth access tokens can't serve the job, so they are turned away.
+        if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-(admin|oat)[0-9]*- ]]; then
+          warn "That is an Admin key or an OAuth access token; the job needs an API key; try again."
+          continue
+        fi
+        if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}$ ]]; then
+          # Only the key-type label is shown, never raw input: a wrong paste may be another secret.
+          if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-([a-z]{1,8}[0-9]{0,3})- ]]; then
+            warn "That doesn't look like a whole Anthropic API key (type '${BASH_REMATCH[1]}', length ${#ANTHROPIC_KEY})."
+          else
+            warn "That doesn't look like an Anthropic API key (length ${#ANTHROPIC_KEY})."
+          fi
+          warn "A shortened copy, a stray character from the paste, or a key type this check doesn't know; try again."
+          continue
+        fi
+        KEY_SHA=$(printf '%s' "$ANTHROPIC_KEY" | sha256sum | cut -d' ' -f1)
+        # Read once per secret, and only when this run has not just written it.
+        if [[ -z "$OTHER_SHA" ]] && (( ! OTHER_READ )); then
+          OTHER_READ=1
+          OTHER_SHA=$(secret_sha "$OTHER_SECRET") ||
+            warn "Could not read $OTHER_SECRET: the new key is not compared with it."
+        fi
+        if [[ "$KEY_SHA" == "$OTHER_SHA" ]]; then
+          if [[ "$ANTHROPIC_SECRET" == "$AGENT_KEY_SECRET" ]]; then
+            warn "That is the extraction key again: the agent needs a key of its own; try again."
+          else
+            warn "That is the agent key again: extraction needs a key of its own; try again."
+          fi
+          continue
+        fi
+        # Counting tokens is free and goes through the Messages path with the job's own model,
+        # sent the way the job sends it: no workspace header. The key goes in a header read from
+        # stdin, not on the command line; the answer body holds no key and is shown on failure.
+        ANSWER=$(printf 'x-api-key: %s\r\n' "$ANTHROPIC_KEY" | curl -sS -w '\n%{http_code}' \
+                   -H @- -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+                   -d "{\"model\":\"$CHECK_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" \
+                   https://api.anthropic.com/v1/messages/count_tokens 2>/dev/null || true)
+        CODE=${ANSWER##*$'\n'}
+        [[ "$CODE" == 200 ]] && break
+        if [[ "$CODE" == 401 ]]; then
+          warn "The API rejected this key (401): expired, deleted or mistyped; try again."
+          continue
+        fi
+        # Any other answer may come from the network, the model or the request rather than the key.
+        MESSAGE=$(sed -n 's/.*"message" *: *"\([^"]*\)".*/\1/p' <<<"${ANSWER%$'\n'*}" | head -1)
+        warn "The Anthropic API answered $CODE${MESSAGE:+: $MESSAGE}"
+        [[ "$CODE" == 400 && "$MESSAGE" == *orkspace* ]] &&
+          warn "The job sends no workspace header: create a key scoped to one workspace."
+        confirm "Store it unchecked?" && break
+      done
+    fi
+    if (( ! SKIP_KEY )); then
+      [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]] && FIRST_KEY_SHA="$KEY_SHA"
+      store_secret "$ANTHROPIC_SECRET" "$ANTHROPIC_KEY"
+      STORED=1
+      if (( REPLACING )); then
+        note "Delete the old key in the console once nothing uses it: its version is only disabled."
+        [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]] &&
+          note "Sent batches are read with a key of their workspace: create the new key in the same one, and delete the old after 'radar daily' has collected them."
+      fi
+    fi
+    unset ANTHROPIC_KEY KEY_SHA ANSWER MESSAGE
+    if has_secret "$ANTHROPIC_SECRET"; then
+      run gcloud secrets add-iam-policy-binding "$ANTHROPIC_SECRET" --project="$GCP_PROJECT_ID" \
+        --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
+    elif [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]]; then
+      warn "$ANTHROPIC_SECRET holds no key: the collect job's deploy fails until it does."
+    fi
+  done
+
+  # A kept key was not compared above when nothing new was entered.
+  if (( ! STORED )); then
+    if FIRST_KEY_SHA=$(secret_sha "$EXTRACTION_KEY_SECRET") && OTHER_SHA=$(secret_sha "$AGENT_KEY_SECRET"); then
+      [[ -n "$FIRST_KEY_SHA" && "$FIRST_KEY_SHA" == "$OTHER_SHA" ]] &&
+        warn "$EXTRACTION_KEY_SECRET and $AGENT_KEY_SECRET hold the same key: re-run and replace one."
+    else
+      warn "Could not read both key secrets: they are not compared."
+    fi
+  fi
+  unset FIRST_KEY_SHA OTHER_SHA
+}
+
 run_wizard() {
 
 TOTAL_STAGES=14
@@ -558,85 +688,7 @@ step "  is rotated here, and an expired key stops the job without notice."
 step "Paste each key at the hidden prompt below."
 note "Enter on an empty prompt skips that key; run this stage again to add it later."
 open_url "https://platform.claude.com/keys/api-keys"
-FIRST_KEY_SHA=""
-# The key is checked with the model the job uses (and the agent, both Haiku per CLAUDE.md).
-CHECK_MODEL=$(sed -n 's/^EXTRACTION_MODEL = "\([^"]*\)"$/\1/p' src/research_radar/settings.py)
-[[ -n "$CHECK_MODEL" ]] || { warn "EXTRACTION_MODEL not found in settings.py; checking keys with claude-haiku-5-5."; CHECK_MODEL=claude-haiku-5-5; }
-for ANTHROPIC_SECRET in "$EXTRACTION_KEY_SECRET" "$AGENT_KEY_SECRET"; do
-  SKIP_KEY=0
-  REPLACING=0
-  if has_secret "$ANTHROPIC_SECRET"; then
-    say "Secret $ANTHROPIC_SECRET already holds a key."
-    confirm "Replace it?" && REPLACING=1 || SKIP_KEY=1
-  fi
-  if (( ! SKIP_KEY )); then
-    while :; do
-      ask_secret ANTHROPIC_KEY "Paste the key for $ANTHROPIC_SECRET (hidden, Enter skips):"
-      if [[ -z "$ANTHROPIC_KEY" ]]; then
-        warn "Skipped $ANTHROPIC_SECRET."
-        SKIP_KEY=1
-        break
-      fi
-      # Key types carry their own prefix (sk-ant-api…, sk-ant-usr…, …); the API call below is the
-      # real check. Admin keys and OAuth access tokens can't serve the job, so they are turned away.
-      if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-(admin|oat)[0-9]*- ]]; then
-        warn "That is an Admin key or an OAuth access token; the job needs an API key; try again."
-        continue
-      fi
-      if [[ ! "$ANTHROPIC_KEY" =~ ^sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}$ ]]; then
-        # Only the key-type label is shown, never raw input: a wrong paste may be another secret.
-        if [[ "$ANTHROPIC_KEY" =~ ^sk-ant-([a-z]{1,8}[0-9]{0,3})- ]]; then
-          warn "That doesn't look like a whole Anthropic API key (type '${BASH_REMATCH[1]}', length ${#ANTHROPIC_KEY})."
-        else
-          warn "That doesn't look like an Anthropic API key (length ${#ANTHROPIC_KEY})."
-        fi
-        warn "A shortened copy, a stray character from the paste, or a key type this check doesn't know; try again."
-        continue
-      fi
-      KEY_SHA=$(printf '%s' "$ANTHROPIC_KEY" | sha256sum | cut -d' ' -f1)
-      if [[ "$KEY_SHA" == "$FIRST_KEY_SHA" ]]; then
-        warn "That is the extraction key again: the agent needs a key of its own; try again."
-        continue
-      fi
-      # Counting tokens is free and goes through the Messages path with the job's own model,
-      # sent the way the job sends it: no workspace header. The key goes in a header read from
-      # stdin, not on the command line; the answer body holds no key and is shown on failure.
-      ANSWER=$(printf 'x-api-key: %s\r\n' "$ANTHROPIC_KEY" | curl -sS -w '\n%{http_code}' \
-                 -H @- -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
-                 -d "{\"model\":\"$CHECK_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" \
-                 https://api.anthropic.com/v1/messages/count_tokens 2>/dev/null || true)
-      CODE=${ANSWER##*$'\n'}
-      [[ "$CODE" == 200 ]] && break
-      if [[ "$CODE" == 401 ]]; then
-        warn "The API rejected this key (401): expired, deleted or mistyped; try again."
-        continue
-      fi
-      # Any other answer may come from the network, the model or the request rather than the key.
-      MESSAGE=$(sed -n 's/.*"message" *: *"\([^"]*\)".*/\1/p' <<<"${ANSWER%$'\n'*}" | head -1)
-      warn "The Anthropic API answered $CODE${MESSAGE:+: $MESSAGE}"
-      [[ "$CODE" == 400 && "$MESSAGE" == *orkspace* ]] &&
-        warn "The job sends no workspace header: create a key scoped to one workspace."
-      confirm "Store it unchecked?" && break
-    done
-  fi
-  if (( ! SKIP_KEY )); then
-    [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]] && FIRST_KEY_SHA="$KEY_SHA"
-    store_secret "$ANTHROPIC_SECRET" "$ANTHROPIC_KEY"
-    if (( REPLACING )); then
-      note "Delete the old key in the console once nothing uses it: its version is only disabled."
-      [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]] &&
-        note "Sent batches are read with a key of their workspace: create the new key in the same one, and delete the old after 'radar daily' has collected them."
-    fi
-  fi
-  unset ANTHROPIC_KEY KEY_SHA ANSWER MESSAGE
-  if has_secret "$ANTHROPIC_SECRET"; then
-    run gcloud secrets add-iam-policy-binding "$ANTHROPIC_SECRET" --project="$GCP_PROJECT_ID" \
-      --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
-  elif [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]]; then
-    warn "$ANTHROPIC_SECRET holds no key: the collect job's deploy fails until it does."
-  fi
-done
-unset FIRST_KEY_SHA CHECK_MODEL
+store_anthropic_keys
 pause
 
 # ── 12 ────────────────────────────────────────────────────────────────────
@@ -737,4 +789,4 @@ say "Next: run the Deploy workflow on main (gh workflow run deploy.yml); it crea
 printf '\n'
 }
 
-run_wizard "$@"; exit
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || { run_wizard "$@"; exit; }
