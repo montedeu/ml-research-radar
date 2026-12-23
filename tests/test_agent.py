@@ -22,6 +22,7 @@ from research_radar.citations import DraftAnswer, DraftStatement, Period
 from research_radar.header import NOTES
 
 TOKEN = "test-token"
+AGENT_TOKEN = "test-agent-token"
 LAST = Period(date_from="2026-10-22", date_to="2026-10-31")
 PREVIOUS = Period(date_from="2026-10-12", date_to="2026-10-21")
 INVENTED = "2610.99999"
@@ -81,7 +82,7 @@ class FakeModel:
 
 
 @asynccontextmanager
-async def served(model, factory=None):
+async def served(model, factory=None, **application):
     """A client of the agent's HTTP application; the MCP server behind it is the real one."""
     mcp = mcp_server.application(TOKEN)
     async with mcp.app.router.lifespan_context(mcp.app):
@@ -89,6 +90,8 @@ async def served(model, factory=None):
             model=model,
             mcp_url="http://mcp.test/mcp",
             mcp_token=TOKEN,
+            token=AGENT_TOKEN,
+            **application,
             http_client_factory=factory
             or (
                 lambda headers: httpx2.AsyncClient(
@@ -97,7 +100,9 @@ async def served(model, factory=None):
             ),
         )
         async with httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="http://agent.test"
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://agent.test",
+            headers={"Authorization": f"Bearer {AGENT_TOKEN}"},
         ) as client:
             yield client
 

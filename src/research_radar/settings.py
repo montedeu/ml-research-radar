@@ -62,3 +62,6 @@ AGENT_MAX_OUTPUT_TOKENS = 8000
 AGENT_MAX_TOOL_ROUNDS = 6
 AGENT_MAX_QUESTION_CHARS = 1000
 AGENT_REQUEST_TIMEOUT_SECONDS = 60
+# For the whole service, counted in the memory of its single instance. One question is up to
+# eight model calls (six tool rounds, the answer and its fix).
+AGENT_REQUESTS_PER_MINUTE = 5

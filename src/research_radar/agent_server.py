@@ -1,7 +1,11 @@
-"""The agent over HTTP: POST /ask answers a question, GET /health says it is up."""
+"""The agent over HTTP, behind a bearer token: POST /ask answers a question, GET /health says
+it is up."""
 
 import logging
+import math
 import os
+import time
+from collections import deque
 from collections.abc import Callable
 from datetime import date
 
@@ -12,9 +16,11 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
+from starlette.types import ASGIApp
 
 from research_radar.agent import AgentModel, AnthropicAgentModel, answer_question
-from research_radar.settings import AGENT_MAX_QUESTION_CHARS
+from research_radar.bearer import HEALTH_PATH, BearerToken
+from research_radar.settings import AGENT_MAX_QUESTION_CHARS, AGENT_REQUESTS_PER_MINUTE
 
 log = logging.getLogger(__name__)
 
@@ -33,13 +39,41 @@ class Question(BaseModel):
         return question
 
 
+class MinuteLimit:
+    """At most `limit` questions in any 60 seconds, counted in this process's memory."""
+
+    def __init__(self, limit: int, clock: Callable[[], float]) -> None:
+        self.limit = limit
+        self.clock = clock
+        self.taken: deque[float] = deque()
+
+    def take(self) -> int | None:
+        """Takes a place and returns None, or returns the seconds until one is free.
+
+        Nothing here awaits, so concurrent requests cannot take the same place.
+        """
+        now = self.clock()
+        while self.taken and now - self.taken[0] >= 60:
+            self.taken.popleft()
+        if len(self.taken) >= self.limit:
+            return math.ceil(self.taken[0] + 60 - now)
+        self.taken.append(now)
+        return None
+
+
 def application(
     *,
     model: AgentModel,
     mcp_url: str,
     mcp_token: str,
+    token: str,
     http_client_factory: Callable[[dict[str, str]], httpx2.AsyncClient] | None = None,
-) -> Starlette:
+    clock: Callable[[], float] = time.monotonic,
+) -> ASGIApp:
+    if not token:
+        raise SystemExit("AGENT_TOKEN is not set; the agent does not start without one")
+    limit = MinuteLimit(AGENT_REQUESTS_PER_MINUTE, clock)
+
     async def ask(request: Request) -> Response:
         try:
             asked = Question.model_validate_json(await request.body())
@@ -49,6 +83,14 @@ def application(
                 for item in error.errors()
             )
             return JSONResponse({"error": reasons}, status_code=422)
+        # Only here: a request that could not reach the model takes no place (a wrong token
+        # never gets this far). One that fails later keeps its place: it may have cost money.
+        if (wait := limit.take()) is not None:
+            return JSONResponse(
+                {"error": "too many requests"},
+                status_code=429,
+                headers={"Retry-After": str(wait)},
+            )
         try:
             answer = await answer_question(
                 asked.question,
@@ -70,19 +112,18 @@ def application(
     async def health(request: Request) -> Response:
         return PlainTextResponse("ok")
 
-    return Starlette(
-        routes=[Route("/ask", ask, methods=["POST"]), Route("/health", health, methods=["GET"])]
-    )
+    routes = [Route("/ask", ask, methods=["POST"]), Route(HEALTH_PATH, health, methods=["GET"])]
+    return BearerToken(Starlette(routes=routes), token)
 
 
 def serve() -> None:
-    needed = ("ANTHROPIC_API_KEY", "MCP_URL", "MCP_TOKEN")
+    needed = ("ANTHROPIC_API_KEY", "AGENT_TOKEN", "MCP_URL", "MCP_TOKEN")
     if missing := [name for name in needed if not os.environ.get(name)]:
         raise SystemExit(f"{', '.join(missing)} not set; the agent does not start without them")
     app = application(
         model=AnthropicAgentModel(),
         mcp_url=os.environ["MCP_URL"],
         mcp_token=os.environ["MCP_TOKEN"],
+        token=os.environ["AGENT_TOKEN"],
     )
-    # This machine only: /ask spends money and has neither a token nor a rate limit (#31).
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8080")))
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))

@@ -1,6 +1,5 @@
 """The MCP server: read-only tools over the radar's database, behind a bearer token."""
 
-import hmac
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,9 +12,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp
 
+from research_radar.bearer import HEALTH_PATH, BearerToken
 from research_radar.database import connect
 from research_radar.growth import DEFAULT_WINDOW_DAYS
 from research_radar.history_summary import HistorySummary, history_summary
@@ -24,8 +24,6 @@ from research_radar.rising import Direction, EntityType, RisingResult
 from research_radar.rising import rising_entities as rising_entities_in_database
 from research_radar.search import BadRequest, SearchResult
 from research_radar.search import search_papers as search_papers_in_database
-
-HEALTH_PATH = "/health"
 
 server = MCPServer(
     "ml-research-radar",
@@ -220,35 +218,6 @@ async def health(request: Request) -> PlainTextResponse:
 def _read_database() -> None:
     with connect() as connection:
         connection.execute("SELECT 1 FROM job_run LIMIT 1")
-
-
-class BearerToken:
-    """Rejects every request without the expected bearer token, except the health check."""
-
-    def __init__(self, app: ASGIApp, token: str) -> None:
-        self.app = app
-        self.expected = f"Bearer {token}".encode()
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "lifespan" or (
-            scope["type"] == "http" and scope["path"] == HEALTH_PATH
-        ):
-            await self.app(scope, receive, send)
-            return
-        if scope["type"] != "http":
-            # Nothing here speaks websocket; a route added later must not arrive open.
-            await send({"type": "websocket.close", "code": 1008})
-            return
-        given = dict(scope["headers"]).get(b"authorization", b"")
-        if not hmac.compare_digest(given, self.expected):
-            response = JSONResponse(
-                {"error": "missing or wrong bearer token"},
-                status_code=401,
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-            await response(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
 
 
 def application(token: str) -> ASGIApp:

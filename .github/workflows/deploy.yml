@@ -25,7 +25,7 @@ jobs:
     # or only half of it, and the job is skipped rather than failed.
     if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write # the GitHub OIDC token that Workload Identity Federation exchanges
@@ -37,6 +37,7 @@ jobs:
       MIGRATE_JOB: radar-migrate
       COLLECT_JOB: radar-collect
       MCP_SERVICE: radar-mcp
+      AGENT_SERVICE: radar-agent
     # Actions pinned to commits: this job holds a token that can deploy.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,3 +171,60 @@ jobs:
           gcloud run services update-traffic "$MCP_SERVICE" \
             --to-revisions "$SERVING=100" --update-tags "candidate=$SERVING" --quiet
           echo "### Deploy failed: still serving $SERVING" >> "$GITHUB_STEP_SUMMARY"
+
+      # The agent goes after the MCP server, which it reads through. These steps come after
+      # the MCP server's undo step, so a failure in them leaves that server as promoted.
+      # The same scheme: candidate without traffic, smoke test, promotion, undo.
+      # One instance: the limit of questions per minute lives in its memory.
+      # MCP_URL is the MCP server's own address, not a candidate's. --allow-unauthenticated:
+      # callers send a token, not a Google identity; the service checks it itself.
+      - name: Deploy a candidate revision of the agent
+        id: agent
+        run: |
+          mcp_url=$(gcloud run services describe "$MCP_SERVICE" --format='value(status.url)')
+          traffic=()
+          if gcloud run services describe "$AGENT_SERVICE" >/dev/null 2>&1; then
+            traffic=(--no-traffic) # refused when the service is created
+            # []?: a service whose creation failed has no traffic list.
+            serving=$(gcloud run services describe "$AGENT_SERVICE" --format=json | jq -r \
+              '[.status.traffic[]? | select(.percent > 0)] | max_by(.percent) | .revisionName // empty')
+            echo "serving=$serving" >> "$GITHUB_OUTPUT"
+          fi
+          gcloud run deploy "$AGENT_SERVICE" \
+            --image "$IMAGE" --args serve-agent \
+            --service-account "$RUNTIME_SA" \
+            --allow-unauthenticated \
+            --min-instances 0 --max-instances 1 --concurrency 4 --timeout 300 \
+            --cpu 1 --memory 512Mi \
+            --set-env-vars "MCP_URL=$mcp_url/mcp" \
+            --set-secrets ANTHROPIC_API_KEY=anthropic-agent-key:latest,AGENT_TOKEN=agent-token:latest,MCP_TOKEN=mcp-token:latest \
+            --tag candidate "${traffic[@]}" \
+            --quiet
+
+      # Neither check reaches the model: the deploy spends nothing from the agent's key.
+      - name: Smoke-test the candidate revision of the agent
+        run: |
+          url=$(gcloud run services describe "$AGENT_SERVICE" --format=json \
+            | jq -r '.status.traffic[] | select(.tag == "candidate") | .url')
+          echo "candidate: $url"
+          python3 scripts/smoke_test.py "$url" --agent
+
+      - name: Send all traffic of the agent to the tested revision
+        env:
+          SERVING: ${{ steps.agent.outputs.serving }}
+        run: |
+          tags=()
+          [[ -n "$SERVING" ]] && tags=(--update-tags "previous=$SERVING") # the rollback target
+          gcloud run services update-traffic "$AGENT_SERVICE" --to-tags candidate=100 "${tags[@]}" --quiet
+          url=$(gcloud run services describe "$AGENT_SERVICE" --format='value(status.url)')
+          python3 scripts/smoke_test.py "$url" --agent
+          echo "### Agent live at $url/ask ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Undo a failed deploy of the agent
+        if: (failure() || cancelled()) && steps.agent.outputs.serving != ''
+        env:
+          SERVING: ${{ steps.agent.outputs.serving }}
+        run: |
+          gcloud run services update-traffic "$AGENT_SERVICE" \
+            --to-revisions "$SERVING=100" --update-tags "candidate=$SERVING" --quiet
+          echo "### Agent deploy failed: still serving $SERVING" >> "$GITHUB_STEP_SUMMARY"

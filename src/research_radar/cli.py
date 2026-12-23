@@ -23,7 +23,7 @@ COMMANDS = {
     "measure": "compare an extraction run with the gold set and log the measurement",
     "measurements": "print the latest 'before' and 'after' measurements of extraction quality",
     "serve-mcp": "serve the MCP server on $PORT",
-    "serve-agent": "serve the agent on 127.0.0.1:$PORT (every question is a paid model call)",
+    "serve-agent": "serve the agent on $PORT (every question is a paid model call)",
 }
 
 
