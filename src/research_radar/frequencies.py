@@ -184,6 +184,10 @@ def _fenced(text: str) -> list[str]:
 
 
 def write_table(table: FrequencyTable, path: Path) -> None:
+    path.write_text(render_table(table), encoding="utf-8")
+
+
+def render_table(table: FrequencyTable) -> str:
     lines = [
         f"# Доли сущностей: прогон {table.run_id}, срез {table.category}",
         "",
@@ -211,4 +215,4 @@ def write_table(table: FrequencyTable, path: Path) -> None:
             if example.changed:
                 lines += ["Аннотация изменилась после извлечения.", ""]
             lines += _fenced(f"{example.title}\n\n{example.abstract}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
