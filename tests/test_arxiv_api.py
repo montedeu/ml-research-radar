@@ -340,3 +340,26 @@ def test_a_new_client_starts_with_a_full_budget():
 
     fresh = Recorder([rate_limited(**{"Retry-After": "600"}), feed_with_total(4)])
     assert len(list(fresh.client().latest_updated("cs.CL"))) == 4
+
+
+def test_short_wait_is_one_sleep_of_the_same_length():
+    recorder = Recorder([500, feed_with_total(4)])
+    waits = []
+    client = recorder.client()
+    client.on_wait = lambda: waits.append(recorder.now)
+
+    list(client.latest_updated("cs.CL"))
+
+    assert recorder.slept == [6.0]
+    assert waits == [6.0]
+
+
+def test_long_wait_calls_back_every_minute_and_keeps_its_length():
+    recorder = Recorder([rate_limited(**{"Retry-After": "150"}), feed_with_total(4)])
+    waits = []
+    client = recorder.client()
+    client.on_wait = lambda: waits.append(recorder.now)
+
+    list(client.latest_updated("cs.CL"))
+
+    assert waits == [60.0, 120.0, 150.0]

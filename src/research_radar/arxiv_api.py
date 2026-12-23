@@ -34,6 +34,8 @@ RETRY_AFTER_CAP_SECONDS = 600.0
 # no cause; giving up early loses no paper, collection resumes from its mark (#80).
 RATE_LIMIT_BUDGET_SECONDS = 1200.0
 PAGE_SIZE = 200
+# A longer wait is slept in parts of this length, with a call to on_wait after each.
+WAIT_PART_SECONDS = 60.0
 
 NAMESPACES = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -145,14 +147,27 @@ class ArxivClient:
         self._sleep = sleep
         self._clock = clock
         self._last_request_at: float | None = None
+        # Called at least once a minute while the client waits. A job that holds a database
+        # session sets it to keep that session in use.
+        self.on_wait: Callable[[], None] | None = None
         self.requests = 0
         self.rate_limit_waited = 0.0
+
+    def _wait(self, seconds: float) -> None:
+        if self.on_wait is None:
+            self._sleep(seconds)
+            return
+        while seconds > 0:
+            part = min(seconds, WAIT_PART_SECONDS)
+            self._sleep(part)
+            self.on_wait()
+            seconds -= part
 
     def _get(self, params: dict[str, str | int]) -> str:
         if self._last_request_at is not None:
             wait = SECONDS_BETWEEN_REQUESTS - (self._clock() - self._last_request_at)
             if wait > 0:
-                self._sleep(wait)
+                self._wait(wait)
         self._last_request_at = self._clock()
         self.requests += 1
         response = self._http.get(API_URL, params=params)
@@ -205,7 +220,7 @@ class ArxivClient:
                     zero_results_seen = False
                 problem = f"empty page at {start} of {page.total}"
             if attempt < ATTEMPTS:
-                self._sleep(pause)
+                self._wait(pause)
         raise ArxivUnavailable(f"{query!r} from {start}: {problem} ({ATTEMPTS} attempts)")
 
     def _pages(self, query: str, sort_by: str, order: str) -> Iterator[Paper]:
