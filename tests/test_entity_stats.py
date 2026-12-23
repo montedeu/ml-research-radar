@@ -1,12 +1,12 @@
 """The entity_stats tool, through the whole HTTP application."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import psycopg
 import pytest
 from starlette.testclient import TestClient
 
-from research_radar import mcp_server
+from research_radar import entity_stats, mcp_server
 from research_radar.extraction import start_run
 from research_radar.normalize import normal_form
 from research_radar.runs import promote
@@ -328,18 +328,77 @@ def test_abbreviation_from_the_dictionary_finds_the_full_name(client, connection
     assert history["mentions"] == 1
 
 
-def test_day_after_today_is_refused_and_before_the_history_is_explained(client, corpus):
+def test_day_before_the_history_is_explained(client, corpus):
     corpus.paper(date(2026, 1, 3), method("LoRA"))
-    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
-
-    refused = tool(client, entity="LoRA", as_of=(tomorrow + timedelta(days=1)).isoformat())
-    assert refused["isError"]
-    assert "after today" in refused["content"][0]["text"]
 
     early = ask(client, "LoRA", as_of=(HISTORY_START - timedelta(days=1)).isoformat())
     assert early["entities"] == []
     assert early["candidates"] == []
     assert str(HISTORY_START) in early["message"]
+
+
+def test_the_canonical_name_of_an_answer_finds_the_entity_again(client, connection, corpus):
+    connection.execute("INSERT INTO synonym VALUES ('rag', %s)", (RAG,))
+    corpus.paper(date(2026, 1, 3), method("RAG"))
+
+    for asked in (RAG, "retrieval augmented generations"):
+        answer = ask(client, asked)
+
+        (history,) = answer["entities"]
+        assert history["canonical_name"] == RAG
+        assert history["mentions"] == 1
+
+
+def test_full_name_the_dictionary_misses_gives_its_own_history_too(client, connection, corpus):
+    # Without a dictionary entry the run counts the full name apart (ADR 0002).
+    connection.execute("INSERT INTO synonym VALUES ('rag', %s)", (RAG,))
+    for _ in range(2):
+        corpus.paper(date(2026, 1, 3), method("RAG"))
+    corpus.paper(date(2026, 1, 3), method(RAG))
+
+    answer = ask(client, RAG)
+
+    assert [(h["canonical_name"], h["mentions"]) for h in answer["entities"]] == [
+        (RAG, 2),
+        ("retrieval augmented generation", 1),
+    ]
+    assert answer["entities"][0]["spellings"] == ["RAG"]
+    assert answer["entities"][1]["spellings"] == [RAG]
+
+
+def test_candidates_are_found_by_the_canonical_name_too(client, connection, corpus):
+    connection.execute("INSERT INTO synonym VALUES ('rag', %s)", (RAG,))
+    corpus.paper(date(2026, 1, 3), method("RAG"))
+
+    answer = ask(client, "Retrieval Augmented Generatio")
+
+    assert [c["canonical_name"] for c in answer["candidates"]] == [RAG]
+
+
+def test_candidates_are_of_the_type_asked_for(client, corpus):
+    corpus.paper(date(2026, 1, 3), method("LoRA"), ("model", "DoRA"))
+
+    def candidates(**arguments):
+        return [c["canonical_name"] for c in ask(client, "LoRAZ", **arguments)["candidates"]]
+
+    assert candidates() == ["lora", "dora"]
+    assert candidates(entity_type="model") == ["dora"]
+    assert candidates(entity_type="task") == []
+
+
+def test_today_by_the_clock_is_accepted_and_tomorrow_refused(client, corpus, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 20, 23, 59, tzinfo=tz)
+
+    monkeypatch.setattr(entity_stats, "datetime", Clock)
+    corpus.paper(date(2026, 1, 3), method("LoRA"))
+
+    assert ask(client, "LoRA", as_of="2026-01-20")["entities"]
+    refused = tool(client, entity="LoRA", as_of="2026-01-21")
+    assert refused["isError"]
+    assert "after today, 2026-01-20" in refused["content"][0]["text"]
 
 
 def test_no_run_uncollected_slice_and_blank_name_are_explained(client, connection):

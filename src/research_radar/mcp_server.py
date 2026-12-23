@@ -135,11 +135,11 @@ def search_papers(
 
     `query` is a web-search style text matched against title and abstract; `entity` is an
     entity in any spelling, matched against the mentions the current extraction run found
-    (any type). Both can be given. `category` is the slice (collected: cs.CL); `date_from`
-    and `date_to` bound the paper's date (first version), both ends included. `limit` is 1
-    to 100. `as_of` is the day of calculation (default: yesterday, UTC); papers dated after it
-    are left out and the processed history ends no later. Papers come best text match first,
-    then newest first.
+    (any type); a name without letters or digits fails with an explanation. Both can be
+    given. `category` is the slice (collected: cs.CL); `date_from` and `date_to` bound the
+    paper's date (first version), both ends included. `limit` is 1 to 100. `as_of` is the
+    day of calculation (default: yesterday, UTC); papers dated after it are left out and the
+    processed history ends no later. Papers come best text match first, then newest first.
 
     Each paper has its arXiv id, title, date and link. The answer starts with a header: the
     date of calculation, the extraction run, the processed history's end, the dictionary's
@@ -218,7 +218,8 @@ def entity_stats(
     `entity` is a name in any spelling. `category` is the slice (collected: cs.CL);
     `entity_type` keeps one type; `as_of` is the day of calculation (default: yesterday,
     UTC). The same name under two types is two entities, so `entities` has one history per
-    type, the most mentioned first.
+    type, the most mentioned first. A full name the synonym dictionary has no entry for may
+    give two: the dictionary's canonical name and the name as written, counted apart.
 
     A history has the canonical name, the most frequent spelling in the run
     (`display_name`), up to 20 `spellings` by use, `mentions` (papers of the slice up to
@@ -230,10 +231,11 @@ def entity_stats(
     that an entity grows or fades: use rising_entities for that.
 
     When nothing is found, `message` says why, and `candidates` has up to five entities of
-    the slice with the closest names, if any is close; an entity of another type than
-    `entity_type` is named in `message` instead. The answer starts with the common header.
-    An `as_of` before the stored history starts gives an empty answer with `message`. A name
-    without letters or digits, or an `as_of` after today (UTC), fails with an explanation.
+    the slice with the closest names (of `entity_type`, if given), if any is close; an
+    entity of another type than `entity_type` is named in `message` instead. The answer
+    starts with the common header. An `as_of` before the stored history starts gives an
+    empty answer with `message`. A name without letters or digits, or an `as_of` after today
+    (UTC), fails with an explanation.
     """
     with _reading() as connection:
         return entity_stats_in_database(

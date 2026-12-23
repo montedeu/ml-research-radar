@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from research_radar.header import ResponseHeader, response_header
 from research_radar.normalize import normal_form
 from research_radar.rising import EntityType, latest_papers, spellings_by_use
-from research_radar.search import _CANONICAL, BadRequest, PaperHit
+from research_radar.search import BadRequest, PaperHit, canonical_names, searchable_form
 from research_radar.settings import CATEGORIES, HISTORY_START
 
 MAX_SPELLINGS = 20
@@ -65,9 +65,7 @@ def entity_stats(
 ) -> EntityStatsResult:
     """Raises BadRequest for a name without letters or digits, or an as_of after today (UTC).
     Everything the data cannot answer comes back with `message`."""
-    form = normal_form(entity)
-    if not any(character.isalnum() for character in form):
-        raise BadRequest(f"entity {entity!r} has no letters or digits to search for")
+    form = searchable_form(entity)
     today = datetime.now(UTC).date()
     if as_of is not None and as_of > today:
         raise BadRequest(f"as_of {as_of} is after today, {today} (UTC)")
@@ -85,19 +83,19 @@ def entity_stats(
     if header.as_of < HISTORY_START:
         return answer(f"The history starts on {HISTORY_START}; as_of {header.as_of} is before it.")
     scope = {"run": run, "category": category, "first": HISTORY_START, "as_of": header.as_of}
-    (name,) = connection.execute(f"SELECT {_CANONICAL}", {"form": form}).fetchone()
-    mentions = _mentions_by_month(connection, {**scope, "name": name})
-    found = [kind for kind in mentions if entity_type in (None, kind)]
+    names = canonical_names(connection, form)
+    mentions = _mentions_by_month(connection, {**scope, "names": names})
+    found = [key for key in mentions if entity_type in (None, key[1])]
     if found:
-        return answer(None, entities=_histories(connection, scope, name, found, mentions, header))
+        return answer(None, entities=_histories(connection, scope, found, mentions, header))
     where = f"in {category} up to {header.as_of}"
     if mentions:
-        types = ", ".join(sorted(mentions))
+        types = ", ".join(sorted({kind for _, kind in mentions}))
         return answer(
             f"{entity!r} is not mentioned as a {entity_type} {where};"
             f" it is mentioned there as: {types}."
         )
-    candidates = _candidates(connection, scope, form)
+    candidates = _candidates(connection, scope, form, entity_type)
     near = "the closest names are in `candidates`." if candidates else "no entity has a close name."
     return answer(
         f"The current run has no mention of {entity!r} {where}; {near}", candidates=candidates
@@ -114,31 +112,31 @@ _MONTH = "to_char(p.first_version_date, 'YYYY-MM')"
 
 def _mentions_by_month(
     connection: psycopg.Connection, parameters: dict
-) -> dict[str, dict[str, int]]:
-    """type -> month -> papers mentioning the name. A type without papers is left out."""
+) -> dict[tuple[str, str], dict[str, int]]:
+    """(name, type) -> month -> papers mentioning it. One without papers is left out."""
     # paper_entity has one row per paper, type and name, so rows are papers.
     rows = connection.execute(
-        f"SELECT e.entity_type, {_MONTH} AS month, count(*) FROM paper_entity e"
+        f"SELECT e.canonical_name, e.entity_type, {_MONTH} AS month, count(*)"
+        " FROM paper_entity e"
         " JOIN paper p ON p.arxiv_id = e.arxiv_id"
         + _IN_SCOPE
-        + " AND e.run_id = %(run)s AND e.canonical_name = %(name)s GROUP BY 1, 2",
+        + " AND e.run_id = %(run)s AND e.canonical_name = ANY(%(names)s) GROUP BY 1, 2, 3",
         parameters,
     ).fetchall()
-    mentions: dict[str, dict[str, int]] = {}
-    for entity_type, month, count in rows:
-        mentions.setdefault(entity_type, {})[month] = count
+    mentions: dict[tuple[str, str], dict[str, int]] = {}
+    for name, entity_type, month, count in rows:
+        mentions.setdefault((name, entity_type), {})[month] = count
     return mentions
 
 
 def _histories(
     connection: psycopg.Connection,
     scope: dict,
-    name: str,
-    types: list[str],
-    mentions: dict[str, dict[str, int]],
+    found: list[tuple[str, str]],
+    mentions: dict[tuple[str, str], dict[str, int]],
     header: ResponseHeader,
 ) -> list[EntityHistory]:
-    """One history per type, the most mentioned first."""
+    """One history per canonical name and type, the most mentioned first."""
     processed = dict(
         connection.execute(
             f"SELECT {_MONTH} AS month, count(*) FROM paper p"
@@ -148,24 +146,27 @@ def _histories(
             scope,
         ).fetchall()
     )
-    wanted = {**scope, "names": [name] * len(types), "types": types}
+    wanted = {**scope, "names": [name for name, _ in found], "types": [kind for _, kind in found]}
     spellings = spellings_by_use(connection, wanted)
     papers = latest_papers(connection, wanted)
     histories = []
-    for entity_type in types:
-        key = (name, entity_type)
+    for key in found:
+        name, entity_type = key
         histories.append(
             EntityHistory(
                 canonical_name=name,
                 display_name=spellings[key][0],
                 entity_type=entity_type,
-                mentions=sum(mentions[entity_type].values()),
+                mentions=sum(mentions[key].values()),
                 spellings=spellings[key][:MAX_SPELLINGS],
-                months=_series(mentions[entity_type], processed, header),
+                months=_series(mentions[key], processed, header),
                 papers=papers[key],
             )
         )
-    return sorted(histories, key=lambda history: (-history.mentions, history.entity_type))
+    return sorted(
+        histories,
+        key=lambda history: (-history.mentions, history.entity_type, history.canonical_name),
+    )
 
 
 def _series(
@@ -195,8 +196,11 @@ def _series(
     return months
 
 
-def _candidates(connection: psycopg.Connection, scope: dict, form: str) -> list[Candidate]:
-    """The entities of the slice whose names are closest to the normal form asked for."""
+def _candidates(
+    connection: psycopg.Connection, scope: dict, form: str, wanted_type: EntityType | None
+) -> list[Candidate]:
+    """The entities of the slice, of the type if one is asked for, whose names are closest
+    to the normal form asked for."""
     counts = {
         (name, entity_type): count
         for name, entity_type, count in connection.execute(
@@ -206,6 +210,7 @@ def _candidates(connection: psycopg.Connection, scope: dict, form: str) -> list[
             + " AND e.run_id = %(run)s GROUP BY 1, 2",
             scope,
         ).fetchall()
+        if wanted_type in (None, entity_type)
     }
     # The same derivation of the name as in the paper_entity view (ADR 0002), which does
     # not carry the normal form.
@@ -218,6 +223,8 @@ def _candidates(connection: psycopg.Connection, scope: dict, form: str) -> list[
     matcher = SequenceMatcher(autojunk=False)
     matcher.set_seq2(form)  # the side whose analysis is cached between comparisons
     similarity: dict[tuple[str, str], float] = {}
+    # A name from the dictionary may be no spelling's normal form, and it is what answers show.
+    forms += [(name, entity_type, normal_form(name)) for name, entity_type in counts]
     for name, entity_type, other in forms:
         key = (name, entity_type)
         if key not in counts:
