@@ -63,6 +63,7 @@ from the arxiv_id fields of the tool results. Never write an id that is not ther
 - periods: the compared periods, copied from "windows" of the rising_entities results; empty \
 if you did not use that tool.
 - limitation: a refusal or a caveat, never a finding. An answer without statements needs one.
+If a tool result's message warns that data is incomplete, say so here.
 The service adds its standard caveats itself; do not repeat them.
 """
 
