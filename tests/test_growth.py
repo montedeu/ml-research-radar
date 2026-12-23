@@ -10,11 +10,7 @@ from datetime import date, timedelta
 import psycopg
 import pytest
 
-from research_radar.growth import GROWTH_SQL, entity_growth
-
-pytestmark = pytest.mark.skipif(
-    not GROWTH_SQL.exists(), reason="sql/growth.sql is the developer's to write"
-)
+from research_radar.growth import entity_growth
 
 AS_OF = date(2026, 10, 31)
 WINDOW_DAYS = 10
@@ -219,6 +215,15 @@ def test_unchanged_share_is_neither_rising_nor_fading(corpus):
     for day in (PREVIOUS, LAST):
         corpus.papers(day, 3, [LORA])
         corpus.papers(day, 7)
+
+    assert corpus.growth() == []
+
+
+def test_equal_shares_of_unequal_windows_are_neither_rising_nor_fading(corpus):
+    corpus.papers(PREVIOUS, 3, [LORA])
+    corpus.papers(PREVIOUS, 6)
+    corpus.papers(LAST, 7, [LORA])
+    corpus.papers(LAST, 14)
 
     assert corpus.growth() == []
 
@@ -433,3 +438,18 @@ def test_order_is_rising_then_new_then_fading_strongest_first(corpus):
         "fading-hard",
         "fading-mild",
     ]
+
+
+def test_equal_ratios_are_ordered_by_name_whatever_the_rounding(corpus):
+    """3/9 over 1/5 and 9/9 over 3/5 are the same ratio, but dividing the two rounded shares
+    gives the second a larger last digit, which would put it first."""
+    corpus.papers(PREVIOUS, 1, [("method", "a"), ("method", "b")])
+    corpus.papers(PREVIOUS, 2, [("method", "b")])
+    corpus.papers(PREVIOUS, 2)
+    corpus.papers(LAST, 3, [("method", "a"), ("method", "b")])
+    corpus.papers(LAST, 6, [("method", "b")])
+
+    rows = corpus.growth()
+
+    assert [(row.canonical_name, row.kind) for row in rows] == [("a", "rising"), ("b", "rising")]
+    assert rows[0].ratio == rows[1].ratio
