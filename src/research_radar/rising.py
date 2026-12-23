@@ -180,8 +180,8 @@ def _described(
         "names": [row.canonical_name for row in rows],
         "types": [row.entity_type for row in rows],
     }
-    spellings = _display_names(connection, wanted)
-    papers = _latest_papers(connection, {**wanted, "category": category, "as_of": as_of})
+    spellings = spellings_by_use(connection, wanted)
+    papers = latest_papers(connection, {**wanted, "category": category, "as_of": as_of})
     entities = []
     for row in rows:
         key = (row.canonical_name, row.entity_type)
@@ -189,20 +189,23 @@ def _described(
         # The query computes a ratio for a new entity too; it means nothing there (ADR 0004).
         if row.kind == "new":
             fields["ratio"] = None
-        entities.append(EntityTrend(**fields, display_name=spellings[key], papers=papers[key]))
+        entities.append(EntityTrend(**fields, display_name=spellings[key][0], papers=papers[key]))
     return entities
 
 
 _WANTED = "unnest(%(names)s::text[], %(types)s::text[]) AS wanted(canonical_name, entity_type)"
 
 
-def _display_names(connection: psycopg.Connection, parameters: dict) -> dict[tuple[str, str], str]:
-    """Per entity, the spelling most papers of the run use, whatever their slice and date."""
+def spellings_by_use(
+    connection: psycopg.Connection, parameters: dict
+) -> dict[tuple[str, str], list[str]]:
+    """Per entity of `run`, given by `names` and `types`: its spellings, the one most papers
+    of the run use first, whatever their slice and date. The first is the display name."""
     # The canonical name is derived as in the paper_entity view (ADR 0002), which does not
     # carry the spelling.
     rows = connection.execute(
         f"""
-        SELECT DISTINCT ON (canonical_name, entity_type) canonical_name, entity_type, spelling
+        SELECT canonical_name, entity_type, spelling
           FROM (SELECT coalesce(s.canonical_name, m.normal_form) AS canonical_name,
                        m.entity_type, m.spelling, m.arxiv_id
                   FROM mention m
@@ -214,13 +217,17 @@ def _display_names(connection: psycopg.Connection, parameters: dict) -> dict[tup
         """,
         parameters,
     ).fetchall()
-    return {(name, entity_type): spelling for name, entity_type, spelling in rows}
+    spellings: dict[tuple[str, str], list[str]] = {}
+    for name, entity_type, spelling in rows:
+        spellings.setdefault((name, entity_type), []).append(spelling)
+    return spellings
 
 
-def _latest_papers(
+def latest_papers(
     connection: psycopg.Connection, parameters: dict
 ) -> dict[tuple[str, str], list[PaperHit]]:
-    """Per entity, the latest papers of the slice up to as_of, inside the windows or not."""
+    """Per entity of `run`, given by `names` and `types`: the latest papers of the slice
+    `category` up to `as_of`, inside the growth windows or not."""
     rows = connection.execute(
         f"""
         SELECT canonical_name, entity_type, arxiv_id, title, first_version_date
