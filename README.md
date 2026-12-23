@@ -89,5 +89,5 @@ gcloud run jobs execute radar-collect --args=backfill --region=europe-west1 --pr
 ### Подключение к Claude
 
 1. Адрес сервера — в сводке запуска Deploy, вида `https://radar-mcp-….run.app/mcp`.
-2. Токен: `gcloud secrets versions access latest --secret=mcp-token --project=<проект>`.
+2. Токен: `CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=mcp-token --project=<проект>`. Без этой переменной `gcloud` сохранит копию токена в своём журнале (`~/.config/gcloud/logs`).
 3. В Claude: настройки → коннекторы → добавить свой коннектор; адрес из п. 1, в заголовках запроса — `Authorization` со значением `Bearer <токен>`.
