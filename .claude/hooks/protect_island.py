@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""PreToolUse on Edit|MultiEdit|Write|Bash: the growth query is the developer's learning
+"""Switched off on 24 December 2026, when the developer handed the query to the agent
+(CLAUDE.md): no settings file runs this hook. What it did:
+
+PreToolUse on Edit|MultiEdit|Write|Bash: the growth query is the developer's learning
 island (CLAUDE.md). Agents read it, run it and review it; they do not change it.
 
 A text check on a shell command cannot be complete: a script that opens the file from

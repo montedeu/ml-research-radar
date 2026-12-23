@@ -1,7 +1,7 @@
 """Growth of entities between two adjacent windows (docs/adr/0004).
 
-The query itself lives in ``sql/growth.sql`` and is written by the developer; this module
-only runs it. See docs/growth-query.md for what it must take and return.
+The query itself lives in ``sql/growth.sql``; this module only runs it. See
+docs/growth-query.md for what it must take and return.
 """
 
 from datetime import date
