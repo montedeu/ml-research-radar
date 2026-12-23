@@ -34,12 +34,45 @@ from research_radar.settings import (
 
 log = logging.getLogger(__name__)
 
-# A placeholder: the wording and the stop-list are written in #6 and #7.
-EXTRACTION_PROMPT = (
-    "List the methods, models, tasks and datasets that the abstract mentions. "
-    "Copy each spelling exactly as written. If the abstract spells out an abbreviation, "
-    "give the full form as its expansion."
-)
+# The rules of docs/adr/0001 and 0002, in the words the model gets. The list of what to leave
+# out is the agent's addition (#84); the ADRs do not have it. There is no stop-list yet: it is
+# chosen from what this prompt returns (docs/adr/0005, #7).
+EXTRACTION_PROMPT = """\
+You read the title and abstract of a machine learning paper and list the named entities it \
+mentions. The lists are counted over many papers to see which entities are written about more \
+or less often, so an entity must have a name of its own; a name first used in this paper counts.
+
+Each entity has exactly one type:
+- method: a technique, algorithm, architecture, training or inference procedure with an \
+established name, such as LoRA, reinforcement learning from human feedback, chain-of-thought \
+prompting, Transformer.
+- model: a released model or model family with a release name, such as GPT-4o, Llama 3.1, \
+BERT, Whisper. If it has a release name it is a model, not a method.
+- task: a problem that systems are built for or evaluated on, such as machine translation, \
+question answering, named entity recognition.
+- dataset: a named dataset, corpus or benchmark, such as MMLU, GSM8K, Common Crawl.
+
+What counts:
+- List every entity named in the title or the abstract, whatever its role: proposed, used, \
+compared with or rejected. The paper's own new method, model or dataset counts if it is given \
+a name.
+- List only what the text names. Do not add what it implies, and do not add the broader \
+family of a named entity.
+- Leave out descriptions that are not established names ("our framework", "a two-stage \
+pipeline"), evaluation metrics, languages, organisations, software libraries and whole \
+fields of study such as natural language processing.
+
+How to write the spelling:
+- Copy it from the text exactly, keeping its capitals, hyphens and number.
+- Take the established name without qualifiers of language, domain or size: from \
+"low-resource English-Kazakh machine translation" take "machine translation", from \
+"Llama 3.1 8B" take "Llama 3.1". A version is part of the name: "Llama 3.1", not "Llama".
+- If the text uses several spellings of one entity, list each spelling once. When it \
+introduces an abbreviation, as in "retrieval-augmented generation (RAG)", list the \
+abbreviation with the full form as its expansion, and the full form as an entry of its own. \
+Otherwise leave the expansion empty.
+
+If the text names no entity, return an empty list."""
 
 
 # The Batches API takes a custom_id of letters, digits, underscore and hyphen, up to 64
@@ -457,6 +490,17 @@ def _run_settings(connection: psycopg.Connection, run_id: int) -> tuple[str, Req
             "configuration than the code has now; start a new run"
         )
     return model, config
+
+
+def requests_for(connection: psycopg.Connection, ids: list[str]) -> list[ExtractionRequest]:
+    """The papers as the requests they would be sent as, in the order given."""
+    rows = {
+        row[0]: ExtractionRequest(*row)
+        for row in connection.execute(
+            "SELECT arxiv_id, title, abstract FROM paper WHERE arxiv_id = ANY(%s)", (ids,)
+        )
+    }
+    return [rows[i] for i in ids]
 
 
 def _due(
