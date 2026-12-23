@@ -12,11 +12,14 @@ AGENT = "sk-ant-api03-AGENTAGENTAGENTAGENT00000"
 EXTRACTION_SECRET = "anthropic-extraction-key"
 AGENT_SECRET = "anthropic-agent-key"
 
-# A secret is the file $FAKE_SECRETS/<name>. Only `versions add` reads stdin: anywhere
-# else it would eat the answers meant for the wizard.
+# A secret is the file $FAKE_SECRETS/<name>, its enabled version 1; <name>.newer-disabled
+# marks a disabled version above it. Only `versions add` reads stdin: anywhere else it would
+# eat the answers meant for the wizard. Like the real one, it copies its stdout into a log
+# file under $CLOUDSDK_CONFIG unless file logging is turned off.
 FAKE_GCLOUD = r"""#!/usr/bin/env bash
 printf 'gcloud %s\n' "$*" >> "$FAKE_SECRETS/argv.log"
 not_found() { echo "ERROR: NOT_FOUND: Secret [$1] not found." >&2; exit 1; }
+main() {
 for arg in "$@"; do [[ "$arg" == --secret=* ]] && secret="${arg#--secret=}"; done
 case "$2 $3" in
   "describe "*) [[ -e "$FAKE_SECRETS/$3" ]] || not_found "$3" ;;
@@ -27,11 +30,20 @@ case "$2 $3" in
   "versions access")
     [[ -z "${FAKE_ACCESS_FAILS:-}" ]] || { echo "ERROR: PERMISSION_DENIED" >&2; exit 1; }
     [[ -s "$FAKE_SECRETS/$secret" ]] || not_found "$secret"
+    if [[ "$4" == latest && -e "$FAKE_SECRETS/$secret.newer-disabled" ]]; then
+      echo "ERROR: FAILED_PRECONDITION: version is DISABLED" >&2; exit 1
+    fi
+    [[ "$4" == latest || "$4" == 1 ]] || not_found "$secret"
     cat "$FAKE_SECRETS/$secret" ;;
   "versions add") cat > "$FAKE_SECRETS/$4" ;;
   "versions disable" | "add-iam-policy-binding "*) ;;
   *) echo "fake gcloud: unknown command: $*" >&2; exit 2 ;;
 esac
+}
+if [[ "${CLOUDSDK_CORE_DISABLE_FILE_LOGGING:-}" == 1 ]]; then main "$@"; exit; fi
+mkdir -p "$CLOUDSDK_CONFIG/logs"
+main "$@" | tee -a "$CLOUDSDK_CONFIG/logs/gcloud.log"
+exit "${PIPESTATUS[0]}"
 """
 FAKE_CURL = r"""#!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$FAKE_SECRETS/argv.log"
@@ -54,6 +66,9 @@ def wizard(tmp_path):
     class Wizard:
         def put(self, name, value):
             (secrets / name).write_text(value)
+
+        def disable_a_newer_version(self, name):
+            (secrets / f"{name}.newer-disabled").touch()
 
         def stored(self, name):
             path = secrets / name
@@ -84,9 +99,14 @@ def wizard(tmp_path):
             )
             result.out = result.stdout + result.stderr
             assert result.returncode == 0, result.out
+            # No key in the output, nor in any file but the secrets themselves: argv.log,
+            # gcloud's own logs, .env.
+            kept = {secrets / EXTRACTION_SECRET, secrets / AGENT_SECRET}
+            written = [p for p in tmp_path.rglob("*") if p.is_file() and p not in kept]
             for key in (EXTRACTION, AGENT):
-                assert key not in self.argv_log()
                 assert key not in result.out
+                for path in written:
+                    assert key not in path.read_text(), path
             return result.out
 
     return Wizard()
@@ -190,4 +210,15 @@ def test_secret_without_a_version_is_not_unreadable(wizard):
 
     assert "Could not read" not in out
     assert wizard.stored(EXTRACTION_SECRET) == EXTRACTION
+    assert wizard.stored(AGENT_SECRET) == AGENT
+
+
+def test_disabled_newer_version_is_compared_with_the_enabled_one(wizard):
+    wizard.put(EXTRACTION_SECRET, EXTRACTION)
+    wizard.disable_a_newer_version(EXTRACTION_SECRET)
+
+    out = wizard.run("n", EXTRACTION, AGENT)
+
+    assert "Could not read" not in out
+    assert "the agent needs a key of its own" in out
     assert wizard.stored(AGENT_SECRET) == AGENT

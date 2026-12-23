@@ -276,24 +276,25 @@ has_secret() {
              --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null)" ]]
 }
 
-# secret_sha NAME prints the sha256 of the latest version of the secret NAME, nothing when
-# there is no version, and fails when it can't be read. The value only passes through the
-# pipe. Line ends are dropped: a key added by hand with echo carries one.
+# secret_sha NAME prints the sha256 of the last enabled version of the secret NAME, nothing
+# when there is no version, and fails when it can't be read. The value only passes through
+# the pipe, and gcloud is told not to log: it copies its stdout into a file under its config
+# directory. Line ends are dropped: a key added by hand with echo carries one.
 secret_sha() {
-  local name="$1" sha versions
-  if sha=$(gcloud secrets versions access latest --secret="$name" --project="$GCP_PROJECT_ID" 2>/dev/null |
-             tr -d '\r\n' | sha256sum | cut -d' ' -f1); then
-    printf '%s\n' "$sha"
-    return
-  fi
+  local name="$1" sha version
   # has_secret would not do here: it reads a failed listing as "no key". Only stdout counts
   # as the list: gcloud reports an empty one on stderr.
-  if versions=$(gcloud secrets versions list "$name" --project="$GCP_PROJECT_ID" \
-                  --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null); then
-    [[ -z "$versions" ]]
-  else
+  if ! version=$(gcloud secrets versions list "$name" --project="$GCP_PROJECT_ID" \
+                   --filter=state=ENABLED --sort-by=~createTime --limit=1 --format='value(name)' 2>/dev/null); then
     [[ "$(gcloud secrets describe "$name" --project="$GCP_PROJECT_ID" 2>&1)" == *NOT_FOUND* ]]
+    return
   fi
+  [[ -n "$version" ]] || return 0
+  # By number, not "latest": that one may be disabled while an older version is enabled.
+  sha=$(CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access "$version" \
+          --secret="$name" --project="$GCP_PROJECT_ID" 2>/dev/null |
+          tr -d '\r\n' | sha256sum | cut -d' ' -f1) || return 1
+  printf '%s\n' "$sha"
 }
 
 # Step 11: stores the two Anthropic keys. It turns away a new key that the other secret
@@ -673,7 +674,7 @@ fi
 run gcloud secrets add-iam-policy-binding "$TOKEN_SECRET" --project="$GCP_PROJECT_ID" \
   --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
 note "To read it later:"
-note "  gcloud secrets versions access latest --secret=$TOKEN_SECRET --project=$GCP_PROJECT_ID"
+note "  CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=$TOKEN_SECRET --project=$GCP_PROJECT_ID"
 pause
 
 # ── 11 ────────────────────────────────────────────────────────────────────
