@@ -263,6 +263,17 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
         "Mentions per paper: "
         + ", ".join(f"{entity_type} {count / done:.2f}" for entity_type, count in types)
     )
+    made_up = [
+        f"{arxiv_id}: {spelling}"
+        for arxiv_id, spelling, text in connection.execute(
+            "SELECT m.arxiv_id, m.spelling, p.title || E'\\n' || p.abstract FROM mention m"
+            " JOIN paper p USING (arxiv_id) WHERE m.run_id = %s ORDER BY 1, 2",
+            (run_id,),
+        )
+        if not extraction.is_named_in(spelling, text)
+    ]
+    lines.append(f"Stored spellings that are not in the paper's text: {len(made_up)}")
+    lines += made_up[:50]
     return "\n".join(lines)
 
 

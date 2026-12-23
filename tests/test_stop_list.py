@@ -1,0 +1,102 @@
+"""What is dropped from an answer before it is stored: names the text lacks, general terms."""
+
+from collections import Counter
+
+import psycopg
+import pytest
+from fakes import FakeModel
+
+from research_radar import extraction
+from research_radar.extraction import ExtractionResult, is_named_in
+from research_radar.mentions import PaperMentions
+from research_radar.papers import text_hash
+from research_radar.settings import EXTRACTION_MODEL
+from research_radar.stop_list import read_stop_list, stop_list
+
+TITLE = "Tuning LLMs with LoRA"
+ABSTRACT = (
+    "We tune Llama-3.1-8B-Instruct, a large language\nmodel, for abstractive summarisation on"
+    " GSM8K. World-RL agents and vision transformers are not studied."
+)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "LoRA",
+        "lora",
+        "Llama-3.1",
+        "Llama 3.1",
+        "large language model",  # broken over two lines in the text
+        "LLM",  # the text has the plural
+        "vision transformer",
+        "GSM8K",  # the full stop after it is not part of a word
+    ],
+)
+def test_a_name_that_stands_in_the_text_is_found(spelling):
+    assert is_named_in(spelling, f"{TITLE}\n{ABSTRACT}")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "machine translation",  # an example of the first prompt, listed for papers without it
+        "summarization",  # another spelling of a word that is there
+        "Llama 3",  # a different version
+        "GSM8",
+        "R",
+        "former",  # the end of a word
+        "retrieval-augmented generation",
+    ],
+)
+def test_a_name_the_text_lacks_is_not_found(spelling):
+    assert not is_named_in(spelling, f"{TITLE}\n{ABSTRACT}")
+
+
+def test_made_up_and_general_names_are_dropped_and_counted(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            "INSERT INTO paper (arxiv_id, version, title, abstract, abstract_hash, authors,"
+            " primary_category, first_version_date, arxiv_updated_at)"
+            " VALUES ('2511.00001', 1, %s, %s, %s, '[]', 'cs.CL', '2025-11-03', '2025-11-03')",
+            (TITLE, ABSTRACT, text_hash(ABSTRACT)),
+        )
+        found = [
+            ("method", "LoRA"),
+            ("model", "LLMs"),
+            ("model", "Large Language Model"),
+            ("task", "machine translation"),
+        ]
+        model = FakeModel(
+            ExtractionResult(
+                "2511.00001",
+                PaperMentions(
+                    mentions=[{"entity_type": kind, "spelling": name} for kind, name in found]
+                ),
+                10,
+                5,
+            )
+        )
+        run_id = extraction.start_run(connection, model=EXTRACTION_MODEL)
+        batch_id = extraction.submit(connection, model, run_id, ["2511.00001"])
+
+        counts = extraction.collect(connection, model, batch_id)
+
+        assert counts == Counter(extracted=1, mentions=1, not_in_text=1, stop_listed=2)
+        assert connection.execute("SELECT spelling FROM mention").fetchall() == [("LoRA",)]
+        assert connection.execute("SELECT count(*) FROM paper_extraction").fetchone() == (1,)
+
+
+def test_the_prompt_names_every_term_of_the_list():
+    assert "large language model" in stop_list()
+    for term in stop_list():
+        assert term in extraction.EXTRACTION_PROMPT
+
+
+@pytest.mark.parametrize("text", ["LLM\n", "large-language model\n", "llm\n# again\nllm\n"])
+def test_a_term_that_could_not_match_or_repeats_is_refused(tmp_path, text):
+    path = tmp_path / "stop_list.txt"
+    path.write_text(text)
+
+    with pytest.raises(ValueError):
+        read_stop_list(path)

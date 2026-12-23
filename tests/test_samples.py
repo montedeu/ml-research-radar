@@ -27,7 +27,7 @@ def add_paper(connection, arxiv_id, day, category="cs.CL"):
     connection.execute(
         "INSERT INTO paper (arxiv_id, version, title, abstract, abstract_hash, authors,"
         " primary_category, first_version_date, arxiv_updated_at)"
-        " VALUES (%s, 1, 'A title', 'An abstract.', 'h', '[]', %s, %s, %s)",
+        " VALUES (%s, 1, 'LoRA for BERT', 'We test LoRA on parsing.', 'h', '[]', %s, %s, %s)",
         (arxiv_id, category, day, day),
     )
     connection.execute("INSERT INTO paper_category VALUES (%s, %s)", (arxiv_id, category))
