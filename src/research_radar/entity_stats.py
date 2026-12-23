@@ -5,7 +5,7 @@ The monthly series is history, not a basis for saying that the entity grows
 """
 
 from calendar import monthrange
-from datetime import date
+from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
 
 import psycopg
@@ -63,11 +63,14 @@ def entity_stats(
     entity_type: EntityType | None = None,
     as_of: date | None = None,
 ) -> EntityStatsResult:
-    """Raises BadRequest for a name without letters or digits. Everything the data cannot
-    answer comes back with `message`."""
+    """Raises BadRequest for a name without letters or digits, or an as_of after today (UTC).
+    Everything the data cannot answer comes back with `message`."""
     form = normal_form(entity)
     if not any(character.isalnum() for character in form):
         raise BadRequest(f"entity {entity!r} has no letters or digits to search for")
+    today = datetime.now(UTC).date()
+    if as_of is not None and as_of > today:
+        raise BadRequest(f"as_of {as_of} is after today, {today} (UTC)")
     header = response_header(connection, as_of=as_of)
 
     def answer(message: str | None, **fields) -> EntityStatsResult:
@@ -79,6 +82,8 @@ def entity_stats(
     run = header.extraction_run
     if run is None:
         return answer("No extraction run is current yet, so entities have no history.")
+    if header.as_of < HISTORY_START:
+        return answer(f"The history starts on {HISTORY_START}; as_of {header.as_of} is before it.")
     scope = {"run": run, "category": category, "first": HISTORY_START, "as_of": header.as_of}
     (name,) = connection.execute(f"SELECT {_CANONICAL}", {"form": form}).fetchone()
     mentions = _mentions_by_month(connection, {**scope, "name": name})

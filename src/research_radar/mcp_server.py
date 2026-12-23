@@ -232,7 +232,8 @@ def entity_stats(
     When nothing is found, `message` says why, and `candidates` has up to five entities of
     the slice with the closest names, if any is close; an entity of another type than
     `entity_type` is named in `message` instead. The answer starts with the common header.
-    A name without letters or digits fails with an explanation.
+    An `as_of` before the stored history starts gives an empty answer with `message`. A name
+    without letters or digits, or an `as_of` after today (UTC), fails with an explanation.
     """
     with _reading() as connection:
         return entity_stats_in_database(

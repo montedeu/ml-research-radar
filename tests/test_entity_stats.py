@@ -1,6 +1,6 @@
 """The entity_stats tool, through the whole HTTP application."""
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
@@ -326,6 +326,20 @@ def test_abbreviation_from_the_dictionary_finds_the_full_name(client, connection
     assert history["canonical_name"] == RAG
     assert history["display_name"] == RAG
     assert history["mentions"] == 1
+
+
+def test_day_after_today_is_refused_and_before_the_history_is_explained(client, corpus):
+    corpus.paper(date(2026, 1, 3), method("LoRA"))
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+
+    refused = tool(client, entity="LoRA", as_of=(tomorrow + timedelta(days=1)).isoformat())
+    assert refused["isError"]
+    assert "after today" in refused["content"][0]["text"]
+
+    early = ask(client, "LoRA", as_of=(HISTORY_START - timedelta(days=1)).isoformat())
+    assert early["entities"] == []
+    assert early["candidates"] == []
+    assert str(HISTORY_START) in early["message"]
 
 
 def test_no_run_uncollected_slice_and_blank_name_are_explained(client, connection):
