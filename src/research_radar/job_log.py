@@ -63,27 +63,31 @@ def record_run(connection: psycopg.Connection, job: str) -> Iterator[dict[str, A
     except RunSkipped as reason:
         # Logged apart from failures and not re-raised: the job exits cleanly, and a
         # reader of the log is not sent looking for a fault.
-        connection.rollback()
         details["skipped"] = str(reason)
-        _finish(connection, run_id, "skipped", details)
+        _finish_unfinished(connection, dsn, run_id, "skipped", details)
     except BaseException as error:
         details["error"] = f"{type(error).__name__}: {error}"
         try:
-            _log_failure(connection, dsn, run_id, details)
+            _finish_unfinished(connection, dsn, run_id, "failed", details)
         except psycopg.Error:
             log.exception("the failed run %s of %s could not be logged", run_id, job)
         raise
 
 
-def _log_failure(connection: psycopg.Connection, dsn: str, run_id: int, details: dict) -> None:
+def _finish_unfinished(
+    connection: psycopg.Connection, dsn: str, run_id: int, status: str, details: dict
+) -> None:
+    """Drops the work not committed and logs how the run ended, on a new connection if need be."""
     try:
         connection.rollback()
-        _finish(connection, run_id, "failed", details)
-    except psycopg.OperationalError:
+        _finish(connection, run_id, status, details)
+    except psycopg.Error:
+        if not connection.closed:
+            raise
         # The database closed the session under the job; the row can still be written
         # through a new one.
         with connect(dsn) as fresh:
-            _finish(fresh, run_id, "failed", details)
+            _finish(fresh, run_id, status, details)
 
 
 def _finish(connection: psycopg.Connection, run_id: int, status: str, details: dict) -> None:

@@ -2,7 +2,7 @@ import psycopg
 import pytest
 
 from research_radar import collect, job_log
-from research_radar.job_log import latest_runs, record_run
+from research_radar.job_log import RunSkipped, latest_runs, record_run
 
 
 def test_successful_run_is_logged_with_its_details(database_url):
@@ -41,6 +41,15 @@ def test_failure_is_logged_when_the_connection_is_lost(database_url):
         (run,) = latest_runs(connection)
     assert (run.status, run.details["error"]) == ("failed", "RuntimeError: arXiv is down")
     assert run.finished_at is not None
+
+
+def test_skipped_run_is_logged_when_the_connection_is_lost(database_url):
+    with psycopg.connect(database_url) as connection, record_run(connection, "extract"):
+        _kill_session(database_url, connection)
+        raise RunSkipped("no key")
+    with psycopg.connect(database_url) as connection:
+        (run,) = latest_runs(connection)
+    assert (run.status, run.details) == ("skipped", {"skipped": "no key"})
 
 
 def test_run_whose_connection_is_lost_at_the_end_is_failed_not_running(database_url):

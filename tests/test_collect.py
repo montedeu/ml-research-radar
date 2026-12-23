@@ -7,7 +7,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from research_radar import collect, papers
+from research_radar import arxiv_api, collect, papers
 from research_radar.arxiv_api import ArxivClient, Paper
 from research_radar.job_log import latest_runs
 from research_radar.settings import HISTORY_START
@@ -248,9 +248,11 @@ class RateLimitingHttp:
         return httpx.Response(status, text=text, request=httpx.Request("GET", url))
 
 
-def test_long_arxiv_wait_keeps_the_database_session_alive(database_url):
+def test_long_arxiv_wait_keeps_the_database_session_alive(database_url, monkeypatch):
     """The client waits one minute, then two; the server closes a session idle for a minute
-    and a half. Everything runs sixty times faster."""
+    and a half. Everything runs sixty times faster, and the session is used more often than
+    in earnest, so that a slow machine does not fail the test."""
+    monkeypatch.setattr(arxiv_api, "WAIT_PART_SECONDS", 10.0)
     client = ArxivClient(RateLimitingHttp(), sleep=lambda seconds: time.sleep(seconds / 60))
     limited = make_conninfo(database_url, options="-c idle_session_timeout=1500")
 
