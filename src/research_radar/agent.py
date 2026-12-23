@@ -281,9 +281,8 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
                     "is_error": is_error,
                 }
             )
-            records.append(
-                {"tool": block.name, "arguments": arguments, "is_error": is_error, "result": text}
-            )
+            record = {"tool": block.name, "arguments": arguments, "is_error": is_error}
+            records.append({**record, "result": _parsed(text)})
         return {
             "messages": [*state["messages"], {"role": "user", "content": results}],
             "records": [*state["records"], *records],
@@ -400,8 +399,9 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
 
 def fit(result: dict, limit: int) -> tuple[str, dict | None]:
     """A tool result as text of at most about `limit` characters, and the part of it that the
-    text holds. Whole items leave the ends of its lists (the tools put the best first), so
-    that no id or window is shown in half. None when even that is not enough."""
+    text holds. Whole items leave the ends of its lists, so that no id or window is shown in
+    half; ranked lists lose their last places, a monthly series its latest months. None when
+    even that is not enough."""
     text = _compact(result)
     if len(text) <= limit:
         return text, result
@@ -434,6 +434,15 @@ def _lists(value):
     elif isinstance(value, dict):
         for item in value.values():
             yield from _lists(item)
+
+
+def _parsed(text: str):
+    """The value itself where the text is JSON: a string of JSON inside the data message
+    would be escaped a second time and cost that many more tokens."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
 
 
 def _cut(text: str, limit: int) -> str:

@@ -64,9 +64,11 @@ AGENT_MAX_QUESTION_CHARS = 1000
 # Calls run for one question, over all turns: a turn may ask for any number at once.
 AGENT_MAX_TOOL_CALLS = 12
 # Of one tool result shown to the model. A default rising_entities answer (10 entities with 5
-# papers each) is about 15,000 characters; 12 results of this size are roughly 80,000 tokens,
-# under the 100,000 above which Haiku 5.5 costs five times more. An estimate, not a count.
-AGENT_MAX_RESULT_CHARS = 20_000
+# papers each, titles of 100 characters) is about 14,000 characters and fits. 12 results of
+# this size are 192,000 characters, about 77,000 tokens at 2.5 characters a token: under the
+# 100,000 above which Haiku 5.5 costs five times more, with room for the prompt. An
+# estimate, not a count.
+AGENT_MAX_RESULT_CHARS = 16_000
 # No retries: a repeated attempt would be paid for and missing from `usage`.
 AGENT_MODEL_MAX_RETRIES = 0
 # Without streaming nothing arrives until the answer is whole, so this covers all of it:
