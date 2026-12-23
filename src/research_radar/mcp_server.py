@@ -17,6 +17,8 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from research_radar.database import connect
+from research_radar.entity_stats import EntityStatsResult
+from research_radar.entity_stats import entity_stats as entity_stats_in_database
 from research_radar.growth import DEFAULT_WINDOW_DAYS
 from research_radar.history_summary import HistorySummary, history_summary
 from research_radar.job_log import JobRun, error_summary, latest_runs
@@ -34,10 +36,11 @@ server = MCPServer(
         "An independent project, not endorsed by arXiv. "
         "Tools: service_status (what the database holds), search_papers (find papers by "
         "text, entity, slice and dates), rising_entities (entities of a slice that rise, "
-        "are new or fade between two adjacent windows). Every answer of search_papers and "
-        "rising_entities starts with a header giving the date of calculation, the "
-        "extraction run, the processed history's end, the dictionary's date and the "
-        "caveats of the service."
+        "are new or fade between two adjacent windows), entity_stats (one entity's monthly "
+        "share, spellings and latest papers). Every answer of search_papers, "
+        "rising_entities and entity_stats starts with a header giving the date of "
+        "calculation, the extraction run, the processed history's end, the dictionary's "
+        "date and the caveats of the service."
     ),
 )
 
@@ -132,11 +135,11 @@ def search_papers(
 
     `query` is a web-search style text matched against title and abstract; `entity` is an
     entity in any spelling, matched against the mentions the current extraction run found
-    (any type). Both can be given. `category` is the slice (collected: cs.CL); `date_from`
-    and `date_to` bound the paper's date (first version), both ends included. `limit` is 1
-    to 100. `as_of` is the day of calculation (default: yesterday, UTC); papers dated after it
-    are left out and the processed history ends no later. Papers come best text match first,
-    then newest first.
+    (any type); a name without letters or digits fails with an explanation. Both can be
+    given. `category` is the slice (collected: cs.CL); `date_from` and `date_to` bound the
+    paper's date (first version), both ends included. `limit` is 1 to 100. `as_of` is the
+    day of calculation (default: yesterday, UTC); papers dated after it are left out and the
+    processed history ends no later. Papers come best text match first, then newest first.
 
     Each paper has its arXiv id, title, date and link. The answer starts with a header: the
     date of calculation, the extraction run, the processed history's end, the dictionary's
@@ -200,6 +203,47 @@ def rising_entities(
             window_days=window_days,
             as_of=as_of,
             limit=limit,
+        )
+
+
+@server.tool()
+def entity_stats(
+    entity: str,
+    category: str = "cs.CL",
+    entity_type: EntityType | None = None,
+    as_of: date | None = None,
+) -> EntityStatsResult:
+    """The history of one method, model, task or dataset: its share month by month.
+
+    `entity` is a name in any spelling. `category` is the slice (collected: cs.CL);
+    `entity_type` keeps one type; `as_of` is the day of calculation (default: yesterday,
+    UTC). The same name under two types is two entities, so `entities` has one history per
+    type, the most mentioned first. A full name the synonym dictionary has no entry for may
+    give two: the dictionary's canonical name and the name as written, counted apart.
+
+    A history has the canonical name, the most frequent spelling in the run
+    (`display_name`), up to 20 `spellings` by use, `mentions` (papers of the slice up to
+    `as_of`), up to five of the latest of those papers and `months`, from the start of the
+    stored history to the month of `as_of`. A month's `share` is the papers mentioning the
+    entity divided by the papers of the slice the current extraction run has processed, in
+    that month; null when there are none. `partial` marks the month of `as_of` and every
+    month ending after the processed history. The series is history, not a basis for saying
+    that an entity grows or fades: use rising_entities for that.
+
+    When nothing is found, `message` says why, and `candidates` has up to five entities of
+    the slice with the closest names (of `entity_type`, if given), if any is close; an
+    entity of another type than `entity_type` is named in `message` instead. The answer
+    starts with the common header. An `as_of` before the stored history starts gives an
+    empty answer with `message`. A name without letters or digits, or an `as_of` after today
+    (UTC), fails with an explanation.
+    """
+    with _reading() as connection:
+        return entity_stats_in_database(
+            connection,
+            entity=entity,
+            category=category,
+            entity_type=entity_type,
+            as_of=as_of,
         )
 
 
