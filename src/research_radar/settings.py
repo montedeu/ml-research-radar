@@ -61,4 +61,16 @@ AGENT_MAX_OUTPUT_TOKENS = 8000
 # Turns in which the model's tool calls are run; then it answers with what it has.
 AGENT_MAX_TOOL_ROUNDS = 6
 AGENT_MAX_QUESTION_CHARS = 1000
-AGENT_REQUEST_TIMEOUT_SECONDS = 60
+# Calls run for one question, over all turns: a turn may ask for any number at once.
+AGENT_MAX_TOOL_CALLS = 12
+# Of one tool result shown to the model. A default rising_entities answer (10 entities with 5
+# papers each) is about 15,000 characters; 12 results of this size are roughly 80,000 tokens,
+# under the 100,000 above which Haiku 5.5 costs five times more. An estimate, not a count.
+AGENT_MAX_RESULT_CHARS = 20_000
+# No retries: a repeated attempt would be paid for and missing from `usage`.
+AGENT_MODEL_MAX_RETRIES = 0
+# Without streaming nothing arrives until the answer is whole, so this covers all of it:
+# AGENT_MAX_OUTPUT_TOKENS at 50 tokens a second is 160 seconds.
+AGENT_MODEL_TIMEOUT_SECONDS = 180
+# Of one request to the MCP server.
+AGENT_MCP_TIMEOUT_SECONDS = 60

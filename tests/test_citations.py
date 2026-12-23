@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from research_radar.citations import DraftAnswer, DraftStatement, Evidence, Period, check
 
 AS_OF = date(2026, 10, 31)
@@ -111,3 +113,80 @@ def test_a_refusal_needs_neither_date_nor_periods():
 
 def test_an_answer_with_nothing_in_it_is_a_violation():
     assert rules(refusal("  "), evidence()) == ["empty"]
+
+
+OTHER_LAST = Period(date_from=date(2026, 8, 3), date_to=AS_OF)
+OTHER_PREVIOUS = Period(date_from=date(2026, 5, 5), date_to=date(2026, 8, 2))
+
+
+def two_calls():
+    found = evidence()
+    windows = {
+        "last": OTHER_LAST.model_dump(mode="json"),
+        "previous": OTHER_PREVIOUS.model_dump(mode="json"),
+    }
+    found.add("rising_entities", {**rising(), "windows": windows})
+    return found
+
+
+def test_windows_of_two_calls_do_not_make_a_comparison():
+    assert rules(draft(periods=(LAST, OTHER_PREVIOUS)), two_calls()) == ["period"]
+
+
+def test_one_window_is_not_a_comparison():
+    assert rules(draft(periods=(LAST,)), evidence()) == ["period"]
+
+
+def test_a_full_pair_and_another_window_pass():
+    assert check(draft(periods=(LAST, PREVIOUS, OTHER_LAST)), two_calls()) == []
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        evidence("search_papers", {**rising(), "windows": None}),
+        evidence(result=rising(windows=False)),
+    ],
+)
+def test_a_period_without_a_successful_rising_entities_call(found):
+    assert rules(draft(periods=(LAST,)), found) == ["period"]
+
+
+def test_a_refusal_cannot_name_a_period_of_its_own():
+    answer = DraftAnswer(statements=[], limitation="No.", as_of=None, periods=[LAST])
+
+    assert rules(answer, Evidence()) == ["period"]
+
+
+@pytest.mark.parametrize("written", ["2511.09999", "arXiv:2511.09999v2.", "cs/0101001"])
+def test_an_invented_id_in_the_text_of_a_statement(written):
+    answer = draft()
+    answer.statements[0].text = f"LoRA rises, see {written}"
+
+    (violation,) = check(answer, evidence())
+
+    assert (violation.rule, violation.statement) == ("unknown_citation", 0)
+
+
+def test_an_invented_id_in_the_limitation():
+    for answer in (draft(limitation="See 2511.09999."), refusal("See 2511.09999.")):
+        (violation,) = check(answer, evidence())
+
+        assert (violation.rule, violation.statement) == ("unknown_citation", None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"As {PAPER}v3 shows.",
+        "Vectors of 8192.4096 dimensions.",
+        "A ratio of 1.2345 and 12511.00001 tokens.",
+        "F1 of 0.9312, up to 2026.",
+        "Input/output of 1024/4096.",
+    ],
+)
+def test_a_known_id_and_other_numbers_in_the_text_pass(text):
+    answer = draft(limitation=text)
+    answer.statements[0].text = text
+
+    assert check(answer, evidence()) == []
