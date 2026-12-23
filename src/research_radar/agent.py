@@ -398,7 +398,9 @@ def _final(
         )
     return AgentAnswer(
         statements=statements,
-        limitation=draft.limitation if draft else NO_ANSWER,
+        # An answer without statements must say why.
+        limitation=(draft and (draft.limitation or "").strip())
+        or (None if statements else NO_ANSWER),
         # The date and the periods shown are those of the tools, even if the model named
         # others and the answer stayed unverified.
         as_of=next(iter(evidence.dates)) if len(evidence.dates) == 1 else None,

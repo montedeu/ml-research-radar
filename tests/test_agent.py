@@ -211,6 +211,16 @@ def test_answer_that_never_parses_is_empty_and_says_so(paper):
     assert len(model.answered) == 2
 
 
+def test_answer_with_nothing_in_it_says_there_is_no_answer(paper):
+    nothing = DraftAnswer(statements=[], limitation=" ", as_of=None, periods=[])
+    model = FakeModel([done_turn()], [nothing, nothing])
+
+    answer = ask(model)
+
+    assert answer["limitation"] == agent.NO_ANSWER
+    assert not answer["verified"]
+
+
 def test_unparsed_answer_spends_the_only_fix(paper):
     model = FakeModel([tool_turn(), done_turn()], [None, draft(paper)])
 
@@ -250,12 +260,18 @@ def test_tool_rounds_stop_at_the_limit_and_the_answer_uses_what_was_found(paper)
 
 
 def test_tool_error_reaches_the_model_and_is_not_evidence(paper):
-    failing = [tool_turn(limit=0), tool_turn("drop_tables"), done_turn()]
+    failing = [
+        tool_turn(limit=0),
+        tool_turn("drop_tables"),
+        tool_turn(direction="up", window_days="abc"),
+        done_turn(),
+    ]
     model = FakeModel(failing, [draft(paper), draft(paper)])
 
     answer = ask(model)
 
-    bad_limit, unknown = tool_results(model)
+    bad_limit, unknown, bad_arguments = tool_results(model)
+    assert bad_arguments["is_error"] and "window_days" in bad_arguments["content"]
     assert bad_limit["is_error"] and "limit must be from 1 to 50" in bad_limit["content"]
     assert unknown["is_error"] and "drop_tables" in unknown["content"]
     assert not answer["verified"]
