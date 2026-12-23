@@ -323,7 +323,16 @@ def test_window_longer_than_history_is_refused_with_the_longest_available(client
     rising_lora(corpus)
     # Processed history ends on the latest finished paper, LAST.
     longest = ((LAST - HISTORY_START).days + 1) // 2
-    assert ask(client, window_days=longest)["max_window_days"] is None
+    # Inside the previous window of the longest length, far before the short windows.
+    corpus.papers(date(2026, 1, 15), 2, method("LoRA"))
+    corpus.papers(date(2026, 1, 15), 4)
+
+    accepted = ask(client, window_days=longest)
+
+    assert accepted["max_window_days"] is None
+    (entity,) = accepted["entities"]
+    assert (entity["mentions_last"], entity["mentions_previous"]) == (5, 2)
+    assert (entity["papers_last"], entity["papers_previous"]) == (12, 6)
 
     for window in (longest + 1, 10**9):
         answer = ask(client, window_days=window)
@@ -347,9 +356,11 @@ def test_default_window_works_when_the_processed_history_lags_a_few_days(client,
 
     assert answer["header"]["processed_through"] == end.isoformat()
     assert answer["max_window_days"] is None
-    assert names(
-        ask(client, as_of=(end + timedelta(days=4)).isoformat(), window_days=90, direction="new")
-    ) == ["lora"]
+    found = ask(
+        client, as_of=(end + timedelta(days=4)).isoformat(), window_days=90, direction="new"
+    )
+    assert names(found) == ["lora"]
+    assert found["message"] is None
 
 
 def test_no_current_run_and_uncollected_slice_are_explained(client, connection, monkeypatch):
@@ -384,10 +395,12 @@ def test_last_window_without_processed_papers_is_explained(client, corpus, monke
     monkeypatch.setattr(growth, "entity_growth", refuse)
     corpus.papers(LAST, 3, method("LoRA"))
 
-    future = ask(client, as_of="2027-06-01")
-    assert future["entities"] == []
-    assert "2027-05-23" in future["message"]
-    assert future["windows"]["last"]["date_to"] == "2027-06-01"
+    later = ask(client, as_of="2026-11-30")
+    assert later["entities"] == []
+    assert "2026-11-21" in later["message"]
+    assert later["windows"]["last"]["date_to"] == "2026-11-30"
+    # The history is a month behind that day, and the refusal says that too.
+    assert LAST.isoformat() in later["message"]
 
     # The previous window of AS_OF holds no paper at all.
     empty_previous = ask(client)
@@ -418,3 +431,67 @@ def test_bad_limit_and_window_are_errors_with_a_reason(client, corpus):
 
         assert result["isError"], arguments
         assert word in result["content"][0]["text"]
+
+
+def test_day_after_today_is_an_error(client, corpus):
+    today = datetime.now(UTC).date()
+    assert not tool(client, as_of=today.isoformat()).get("isError")
+
+    # Two days ahead, so that midnight between here and the server cannot make it today.
+    result = tool(client, as_of=(today + timedelta(days=2)).isoformat())
+
+    assert result["isError"]
+    assert "as_of" in result["content"][0]["text"]
+
+
+def test_lag_over_a_week_is_warned_about_and_the_answer_is_computed(client, corpus):
+    rising_lora(corpus)
+    # For the previous window of 20 days.
+    corpus.paper(date(2026, 10, 1))
+    usual = (LAST + timedelta(days=7)).isoformat()
+    late = (LAST + timedelta(days=8)).isoformat()
+
+    assert ask(client, as_of=usual, window_days=20, direction="new")["message"] is None
+
+    answer = ask(client, as_of=late, window_days=20, direction="new")
+    assert names(answer) == ["lora"]
+    assert "last 8 days" in answer["message"]
+    assert LAST.isoformat() in answer["message"]
+
+    nothing = ask(client, as_of=late, window_days=20, entity_type="dataset")
+    assert nothing["entities"] == []
+    assert "No entity" in nothing["message"]
+    assert "last 8 days" in nothing["message"]
+
+
+def test_one_stuck_paper_does_not_close_the_tool(client, connection, corpus):
+    rising_lora(corpus)
+    # Not processed: the processed history stops the day before, 20 days before AS_OF.
+    add_paper(connection, "2610.80000", date(2026, 10, 12))
+
+    answer = ask(client)
+
+    assert answer["header"]["processed_through"] == "2026-10-11"
+    assert answer["max_window_days"] is None
+    assert names(answer) == ["lora"]
+    # Never more days than the window has.
+    assert "last 10 days" in answer["message"]
+    assert "2026-10-11" in answer["message"]
+
+
+def test_day_before_the_history_is_explained_by_its_start(client, corpus):
+    answer = ask(client, as_of=(HISTORY_START - timedelta(days=1)).isoformat())
+
+    assert answer["entities"] == []
+    assert answer["windows"] is None
+    assert f"starts on {HISTORY_START}" in answer["message"]
+
+
+def test_history_of_one_day_has_nothing_to_compare(client, corpus):
+    # The corpus holds only the paper of the first day.
+    answer = ask(client)
+
+    assert answer["header"]["processed_through"] == HISTORY_START.isoformat()
+    assert answer["entities"] == []
+    assert answer["max_window_days"] is None
+    assert "nothing to compare" in answer["message"]

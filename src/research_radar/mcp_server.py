@@ -181,11 +181,15 @@ def rising_entities(
     (`display_name`), type, mentions, papers and shares of both windows, the ratio of the
     shares and up to five of its latest papers of the slice up to `as_of`. Entities come
     with the largest ratio first (rising), the most mentions first (new) or the smallest
-    ratio first (fading). The answer starts with the common header and names both windows.
+    ratio first (fading). The answer starts with the common header; `windows` names both
+    windows when they were computed and is null otherwise.
 
     An empty list comes with `message` saying why. A window longer than half of the
     processed history is not computed: `max_window_days` gives the longest one available.
-    A `window_days` below 1, or a limit outside 1 to 50, fails with an explanation.
+    When `as_of` is more than 7 days past the processed history's end, the answer is still
+    computed and `message` warns, also next to a non-empty list, how many last days of the
+    window are not fully processed. A `window_days` below 1, a limit outside 1 to 50, or an
+    `as_of` after today (UTC) fails with an explanation.
     """
     with _reading() as connection:
         return rising_entities_in_database(
