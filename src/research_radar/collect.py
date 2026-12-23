@@ -150,12 +150,25 @@ def check(url: str | None = None) -> None:
         connection.rollback()
 
 
+def _keep_session(connection: psycopg.Connection) -> None:
+    """Keeps the job's session in use while arXiv makes it wait.
+
+    Neon suspends the database after five idle minutes and closes the session, and a wait
+    after a 429 can be longer. Reconnecting would not do: the collection lock belongs to
+    this session. Nothing is uncommitted while the client reads, so the commit only ends
+    the transaction the query opened.
+    """
+    connection.execute("SELECT 1")
+    connection.commit()
+
+
 def _run(job: str, work, url: str | None, client: ArxivClient | None) -> None:
     client = client or ArxivClient()
     url = direct_url(url or database_url())
     with connect(url) as connection, record_run(connection, job) as details:
         if not _take_collection_lock(connection):
             raise RunSkipped("another collection job is running")
+        client.on_wait = partial(_keep_session, connection)
         for category in CATEGORIES:
             try:
                 details[category] = dict(work(connection, client, category))

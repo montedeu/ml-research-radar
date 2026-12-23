@@ -45,7 +45,7 @@ jobs:
         run: uv run ruff format --check
       - name: Test
         run: uv run pytest
-      - name: Hook that protects the growth query
+      - name: Growth query hook (switched off, kept in the repository)
         run: .claude/hooks/test_protect_island.sh
 
   attribution:

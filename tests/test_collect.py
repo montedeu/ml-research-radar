@@ -1,10 +1,14 @@
+import time
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
+import httpx
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
-from research_radar import collect, papers
-from research_radar.arxiv_api import Paper
+from research_radar import arxiv_api, collect, papers
+from research_radar.arxiv_api import ArxivClient, Paper
 from research_radar.job_log import latest_runs
 from research_radar.settings import HISTORY_START
 
@@ -232,6 +236,33 @@ def test_daily_run_logs_what_it_did_per_slice(database_url, fake_arxiv):
     assert run.details == {"cs.CL": {"received": 1, "new": 1}, "requests": 1}
 
 
+class RateLimitingHttp:
+    """Answers 429 twice, then with a page of the real feed."""
+
+    def __init__(self):
+        feed = (Path(__file__).parent / "fixtures" / "arxiv_feed.xml").read_text()
+        self.answers = [(429, ""), (429, ""), (200, feed)]
+
+    def get(self, url, params):
+        status, text = self.answers.pop(0)
+        return httpx.Response(status, text=text, request=httpx.Request("GET", url))
+
+
+def test_long_arxiv_wait_keeps_the_database_session_alive(database_url, monkeypatch):
+    """The client waits one minute, then two; the server closes a session idle for a minute
+    and a half. Everything runs sixty times faster, and the session is used more often than
+    in earnest, so that a slow machine does not fail the test."""
+    monkeypatch.setattr(arxiv_api, "WAIT_PART_SECONDS", 10.0)
+    client = ArxivClient(RateLimitingHttp(), sleep=lambda seconds: time.sleep(seconds / 60))
+    limited = make_conninfo(database_url, options="-c idle_session_timeout=1500")
+
+    collect.run(limited, client)
+
+    with psycopg.connect(database_url) as connection:
+        (run,) = latest_runs(connection)
+    assert (run.status, run.details["requests"]) == ("succeeded", 3), run.details
+
+
 # --- the backfill --------------------------------------------------------------------------
 
 
@@ -333,6 +364,7 @@ def test_limit_of_zero_is_not_read_as_no_limit_given(connection, fake_arxiv):
 def test_jobs_refuse_a_pooled_connection(database_url, fake_arxiv, monkeypatch):
     class Pooled:
         host = "ep-example-pooler.eu-central-1.aws.neon.tech"
+        dsn, password = database_url, None
 
     monkeypatch.setattr(psycopg.Connection, "info", Pooled(), raising=False)
 
