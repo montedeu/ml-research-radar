@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import shlex
 from datetime import date
 from pathlib import Path
 
@@ -364,22 +365,35 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import database, gold
 
         with database.connect() as connection:
-            papers = gold.pick(
-                connection,
-                seed=args.seed,
-                per_month=args.per_month,
-                through=args.through,
-                pilot_runs=args.pilot_run,
+            try:
+                papers = gold.pick(
+                    connection,
+                    seed=args.seed,
+                    per_month=args.per_month,
+                    through=args.through,
+                    pilot_runs=args.pilot_run,
+                )
+            except ValueError as error:
+                raise SystemExit(f"error: {error}") from error
+        pilots = " ".join(f"--pilot-run {run}" for run in args.pilot_run)
+        print(
+            gold.render(
+                papers,
+                f"radar gold-sample --seed {shlex.quote(args.seed)} --per-month {args.per_month}"
+                f" --through {args.through} {pilots}",
             )
-        print(gold.render(papers))
+        )
     elif args.command == "gold-build":
         from research_radar import gold
 
+        if args.out.resolve() == args.labels.resolve():
+            raise SystemExit("error: --out is the labelled file itself")
         try:
-            labelled = gold.parse(args.labels.read_text(encoding="utf-8"))
+            # Some Windows editors put a byte order mark at the start.
+            labelled = gold.parse(args.labels.read_text(encoding="utf-8-sig"))
+            args.out.write_text(gold.as_jsonl(labelled), encoding="utf-8")
         except (OSError, ValueError) as error:
             raise SystemExit(f"error: {error}") from error
-        args.out.write_text(gold.as_jsonl(labelled), encoding="utf-8")
         print(f"{len(labelled)} papers, {sum(len(p.mentions) for p in labelled)} mentions")
     elif args.command == "measure":
         import hashlib

@@ -5,6 +5,8 @@ It never shows what a model found: the labels are made blind.
 """
 
 import json
+import re
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 
@@ -12,18 +14,20 @@ import psycopg
 
 from research_radar import extraction
 from research_radar.extraction import ExtractionRequest
-from research_radar.named_in import is_named_in
+from research_radar.named_in import is_named_in, without_size
 from research_radar.normalize import normal_form
 from research_radar.quality import GoldPaper
 from research_radar.stop_list import stop_list
 
 TYPES = ("method", "model", "task", "dataset")
+# "=== <arXiv id> (<number of the paper>/<papers in the file>)"
+_BLOCK = re.compile(r"=== (\S+) \((\d+)/(\d+)\)\s*")
 
 # As samples.py picks: by a hash of the seed and the id, so that the choice can be repeated
 # and a paper collected later does not reshuffle it.
 _PICK = (
     """
-    SELECT arxiv_id FROM (
+    SELECT arxiv_id, month FROM (
         SELECT p.arxiv_id, to_char(p.first_version_date, 'YYYY-MM') AS month,
                row_number() OVER (
                    PARTITION BY to_char(p.first_version_date, 'YYYY-MM')
@@ -59,26 +63,38 @@ def pick(
     through: date,
     pilot_runs: Sequence[int],
 ) -> list[ExtractionRequest]:
-    """The papers of the gold set, none of them sent in a pilot run."""
-    ids = [
-        arxiv_id
-        for (arxiv_id,) in connection.execute(
-            _PICK,
-            {
-                **extraction.SCOPE_PARAMS,
-                "seed": seed,
-                "per_month": per_month,
-                "through": through,
-                "pilots": list(pilot_runs),
-            },
+    """The papers of the gold set, none of them sent in a pilot run. Raises ValueError when a
+    pilot run sent nothing (a mistyped id would let its papers in) or a month is short."""
+    sent = {
+        run_id
+        for (run_id,) in connection.execute(
+            "SELECT DISTINCT b.run_id FROM extraction_batch b"
+            " JOIN extraction_batch_paper bp ON bp.batch_id = b.id WHERE b.run_id = ANY(%s)",
+            (list(pilot_runs),),
         )
-    ]
-    return extraction.requests_for(connection, ids)
+    }
+    if missing := sorted(set(pilot_runs) - sent):
+        raise ValueError(f"no papers were sent in run {', '.join(map(str, missing))}")
+    rows = connection.execute(
+        _PICK,
+        {
+            **extraction.SCOPE_PARAMS,
+            "seed": seed,
+            "per_month": per_month,
+            "through": through,
+            "pilots": list(pilot_runs),
+        },
+    ).fetchall()
+    if not rows:
+        raise ValueError(f"no papers up to {through}")
+    if short := [m for m, n in Counter(month for _, month in rows).items() if n < per_month]:
+        raise ValueError(f"fewer than {per_month} papers in {', '.join(short)}")
+    return extraction.requests_for(connection, [arxiv_id for arxiv_id, _ in rows])
 
 
-def render(papers: Sequence[ExtractionRequest]) -> str:
-    """The file to fill in."""
-    blocks = [HEAD]
+def render(papers: Sequence[ExtractionRequest], picked_by: str) -> str:
+    """The file to fill in. ``picked_by``: how to pick the same papers again (ADR 0005)."""
+    blocks = [f"{HEAD}# Выборка: {picked_by}\n"]
     for number, paper in enumerate(papers, 1):
         fields = "\n".join(f"{name}:" for name in (*TYPES, "done"))
         blocks.append(
@@ -94,6 +110,7 @@ def parse(text: str) -> list[GoldPaper]:
     papers: list[GoldPaper] = []
     problems: list[str] = []
     block: dict[str, str] = {}
+    places: list[tuple[str, int, int]] = []
 
     def close() -> None:
         if not block:
@@ -107,7 +124,11 @@ def parse(text: str) -> list[GoldPaper]:
         types: dict[str, str] = {}
         for entity_type in TYPES:
             for spelling in filter(None, map(str.strip, block.get(entity_type, "").split(";"))):
-                form = normal_form(spelling)
+                # The size goes first, as when mentions are stored and measured.
+                form = normal_form(without_size(spelling) if entity_type == "model" else spelling)
+                if not form:
+                    problems.append(f"{name}: {spelling!r} is not a name; leave the line empty")
+                    continue
                 if not is_named_in(spelling, source):
                     problems.append(f"{name}: {spelling!r} is not in the title or the abstract")
                 if form in stop_list():
@@ -120,7 +141,12 @@ def parse(text: str) -> list[GoldPaper]:
     for number, line in enumerate(text.splitlines(), 1):
         if line.startswith("=== "):
             close()
-            block = {"id": line.split()[1]}
+            header = _BLOCK.fullmatch(line)
+            block = {"id": header[1] if header else f"line {number}"}
+            if header:
+                places.append((header[1], int(header[2]), int(header[3])))
+            else:
+                problems.append(f"line {number}: expected '=== arXiv id (number/total)'")
         elif line.strip() and not line.startswith("#"):
             field, colon, value = line.partition(":")
             if not block or not colon or field not in ("Title", "Abstract", "done", *TYPES):
@@ -130,10 +156,13 @@ def parse(text: str) -> list[GoldPaper]:
             else:
                 block[field] = value.strip()
     close()
-    ids = [paper.arxiv_id for paper in papers]
-    problems += [
-        f"{i}: the paper is in the file twice" for i in {i for i in ids if ids.count(i) > 1}
-    ]
+    copies = Counter(arxiv_id for arxiv_id, _, _ in places)
+    problems += [f"{i}: the paper is in the file twice" for i, n in copies.items() if n > 1]
+    total = max((total for _, _, total in places), default=0)
+    if not places:
+        problems.append("no papers in the file")
+    elif lost := sorted(set(range(1, total + 1)) - {number for _, number, _ in places}):
+        problems.append(f"papers missing from the file: {', '.join(map(str, lost))} of {total}")
     if problems:
         raise ValueError("\n".join(problems))
     return papers

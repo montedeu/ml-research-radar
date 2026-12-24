@@ -15,7 +15,7 @@ OTHER = ExtractionRequest("2511.00002", "A survey", "Many large language models.
 
 
 def filled(**fields):
-    text = gold.render([PAPER, OTHER]).replace("done:", "done: yes")
+    text = gold.render([PAPER, OTHER], "seed").replace("done:", "done: yes")
     first, second = text.split("=== 2511.00002")
     for name, value in fields.items():
         first = first.replace(f"\n{name}:", f"\n{name}: {value}")
@@ -41,7 +41,16 @@ def test_filled_file_becomes_the_gold_set_that_measure_reads(tmp_path):
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        (gold.render([PAPER]), "2511.00001: not marked done"),
+        (gold.render([PAPER], ""), "2511.00001: not marked done"),
+        (filled(model="large language model 7B"), "is on the stop-list"),
+        (filled(method="GSM8K", dataset="GSM8K"), "'GSM8K' has two types"),
+        (filled(task="-"), "'-' is not a name"),
+        (filled().split("=== 2511.00002")[0], "papers missing from the file: 2 of 2"),
+        (
+            filled().replace("=== 2511.00002 ", "=== "),
+            r"expected '=== arXiv id \\(number/total\\)'",
+        ),
+        ("# nothing\n", "no papers in the file"),
         (filled(method="QLoRA"), "'QLoRA' is not in the title or the abstract"),
         (filled(method="LoRA", model="LoRA"), "'LoRA' has two types"),
         (filled() + "\nmetric: accuracy\n", "expected one of method, model, task, dataset, done"),
@@ -102,3 +111,46 @@ def test_sample_takes_the_same_number_a_month_and_no_pilot_paper(database_url):
         assert [i[:4] for i in picked] == ["2511"] * 3 + ["2512"] * 3
         assert all(i[-1] >= "4" for i in picked)
         assert pick("gold") == picked != pick("other")
+
+        with pytest.raises(ValueError, match="no papers were sent in run 7"):
+            gold.pick(
+                connection, seed="s", per_month=1, through=date(2026, 1, 31), pilot_runs=[1, 7]
+            )
+        with pytest.raises(ValueError, match="fewer than 5 papers in 2025-11, 2025-12, 2026-01"):
+            gold.pick(connection, seed="s", per_month=5, through=date(2026, 1, 31), pilot_runs=[1])
+        with pytest.raises(ValueError, match="no papers up to 2025-10-31"):
+            gold.pick(connection, seed="s", per_month=1, through=date(2025, 10, 31), pilot_runs=[1])
+
+
+def test_size_of_a_model_is_dropped_before_the_checks():
+    paper = ExtractionRequest("2511.00003", "On LLM-7B", "Llama 3 and Llama 3 8B.")
+
+    def labelled(**fields):
+        text = gold.render([paper], "").replace("done:", "done: yes")
+        for name, value in fields.items():
+            text = text.replace(f"\n{name}:", f"\n{name}: {value}")
+        return text
+
+    with pytest.raises(ValueError, match="'LLM-7B' is on the stop-list"):
+        gold.parse(labelled(model="LLM-7B"))
+    with pytest.raises(ValueError, match="'Llama 3 8B' has two types"):
+        gold.parse(labelled(method="Llama 3", model="Llama 3 8B"))
+
+
+def test_labels_are_not_overwritten_and_a_byte_order_mark_is_read(tmp_path):
+    labels = tmp_path / "labels.txt"
+    labels.write_text(filled(), encoding="utf-8-sig")
+
+    with pytest.raises(SystemExit, match="is the labelled file itself"):
+        cli.main(
+            ["gold-build", "--labels", str(labels), "--out", str(tmp_path / "." / "labels.txt")]
+        )
+    with pytest.raises(SystemExit, match="No such file"):
+        cli.main(["gold-build", "--labels", str(labels), "--out", str(tmp_path / "no" / "gold")])
+    cli.main(["gold-build", "--labels", str(labels), "--out", str(tmp_path / "gold.jsonl")])
+
+
+def test_file_says_how_its_papers_were_picked():
+    assert "# Выборка: radar gold-sample --seed x\n" in gold.render(
+        [PAPER], "radar gold-sample --seed x"
+    )
