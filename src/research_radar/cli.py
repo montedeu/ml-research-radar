@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import shlex
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -22,10 +23,12 @@ COMMANDS = {
     "run-report": "print what an extraction run cost and returned, and compare it with another",
     "synonym-candidates": "print the abbreviation pairs of the abstracts, to approve by hand",
     "abandon-batch": "give up a batch stuck in 'sending' or 'submitted' (its cost stays spent)",
+    "gold-sample": "print the file of the gold set to label by hand",
+    "gold-build": "check the labelled file and write the gold set",
     "measure": "compare an extraction run with the gold set and log the measurement",
     "measurements": "print the latest 'before' and 'after' measurements of extraction quality",
     "serve-mcp": "serve the MCP server on $PORT",
-    "serve-agent": "serve the agent on 127.0.0.1:$PORT (every question is a paid model call)",
+    "serve-agent": "serve the agent on $PORT (every question is a paid model call)",
     "agent-eval": "ask the deployed agent the question set and grade it (paid with --confirm)",
 }
 
@@ -171,6 +174,22 @@ def main(argv: list[str] | None = None) -> None:
     abandon.add_argument(
         "--confirm", action="store_true", help="give the batch up; without it only describe it"
     )
+    gold_sample = parsers["gold-sample"]
+    gold_sample.add_argument("--seed", required=True, help="the same one picks the same papers")
+    gold_sample.add_argument("--per-month", type=_positive, default=5, help="papers a month")
+    gold_sample.add_argument(
+        "--through", type=date.fromisoformat, required=True, help="the last paper date"
+    )
+    gold_sample.add_argument(
+        "--pilot-run",
+        type=_positive,
+        action="append",
+        required=True,
+        help="a run whose papers must not be in the gold set; can be repeated",
+    )
+    gold_build = parsers["gold-build"]
+    gold_build.add_argument("--labels", type=Path, required=True, help="the labelled file")
+    gold_build.add_argument("--out", type=Path, required=True, help="the gold set, JSON Lines")
     measure = parsers["measure"]
     measure.add_argument("--run", type=_positive, required=True, help="the extraction run id")
     measure.add_argument("--gold", type=Path, required=True, help="the gold set, JSON Lines")
@@ -367,6 +386,40 @@ def main(argv: list[str] | None = None) -> None:
             # The extraction steps refuse a connection with a transaction open.
             connection.autocommit = True
             _abandon_batch(connection, extraction, args.batch_id, args.confirm)
+    elif args.command == "gold-sample":
+        from research_radar import database, gold
+
+        with database.connect() as connection:
+            try:
+                papers = gold.pick(
+                    connection,
+                    seed=args.seed,
+                    per_month=args.per_month,
+                    through=args.through,
+                    pilot_runs=args.pilot_run,
+                )
+            except ValueError as error:
+                raise SystemExit(f"error: {error}") from error
+        pilots = " ".join(f"--pilot-run {run}" for run in args.pilot_run)
+        print(
+            gold.render(
+                papers,
+                f"radar gold-sample --seed {shlex.quote(args.seed)} --per-month {args.per_month}"
+                f" --through {args.through} {pilots}",
+            )
+        )
+    elif args.command == "gold-build":
+        from research_radar import gold
+
+        if args.out.resolve() == args.labels.resolve():
+            raise SystemExit("error: --out is the labelled file itself")
+        try:
+            # Some Windows editors put a byte order mark at the start.
+            labelled = gold.parse(args.labels.read_text(encoding="utf-8-sig"))
+            args.out.write_text(gold.as_jsonl(labelled), encoding="utf-8")
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"error: {error}") from error
+        print(f"{len(labelled)} papers, {sum(len(p.mentions) for p in labelled)} mentions")
     elif args.command == "measure":
         import hashlib
 
