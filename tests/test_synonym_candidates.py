@@ -723,6 +723,8 @@ def test_cli_prints_frequent_pairs_and_conflicts_apart(database_url, monkeypatch
     with psycopg.connect(database_url) as connection:
         insert_papers(connection, [LORA_FULL] * 3 + [NLPROC] + [PEFT_EFFICIENT] * 2 + [PEFT_PROMPT])
     monkeypatch.setenv("DATABASE_URL", database_url)
+    # The dictionary in the package grows; the command leaves out what it already holds.
+    monkeypatch.setattr("research_radar.synonym_candidates.read_synonyms", lambda _: {})
 
     cli.main(["synonym-candidates", "--min-papers", "3"])
 
