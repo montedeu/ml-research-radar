@@ -48,7 +48,7 @@ def test_filled_file_becomes_the_gold_set_that_measure_reads(tmp_path):
         (filled().split("=== 2511.00002")[0], "papers missing from the file: 2 of 2"),
         (
             filled().replace("=== 2511.00002 ", "=== "),
-            r"expected '=== arXiv id \\(number/total\\)'",
+            r"expected '=== arXiv id \(number/total\)'",
         ),
         ("# nothing\n", "no papers in the file"),
         (filled(method="QLoRA"), "'QLoRA' is not in the title or the abstract"),
