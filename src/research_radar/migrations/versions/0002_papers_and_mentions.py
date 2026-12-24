@@ -62,7 +62,7 @@ def upgrade() -> None:
             arxiv_id    text   NOT NULL,
             entity_type text   NOT NULL
                         CHECK (entity_type IN ('method', 'model', 'task', 'dataset')),
-            spelling    text   NOT NULL,   -- as written in the abstract, never rewritten
+            spelling    text   NOT NULL,   -- as in the abstract; a model without its size
             normal_form text   NOT NULL,
             PRIMARY KEY (run_id, arxiv_id, entity_type, spelling),
             FOREIGN KEY (run_id, arxiv_id) REFERENCES paper_extraction ON DELETE CASCADE

@@ -52,7 +52,7 @@ def test_run_records_the_hash_of_its_request_config(connection):
     default = start_run(connection, model=EXTRACTION_MODEL)
     assert run_row(connection, default) == (
         hash_of(DEFAULT_CONFIG),
-        {"reasoning": True, "max_output_tokens": EXTRACTION_MAX_OUTPUT_TOKENS},
+        {"reasoning": False, "max_output_tokens": EXTRACTION_MAX_OUTPUT_TOKENS},
     )
     own = start_run(connection, model=EXTRACTION_MODEL, config=NO_REASONING)
     assert run_row(connection, own) == (
