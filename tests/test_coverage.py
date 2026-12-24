@@ -1,6 +1,6 @@
 """The comparison of the stored papers with arXiv's answer for past days."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
@@ -8,6 +8,7 @@ import pytest
 from research_radar import cli, collect, papers
 from research_radar.arxiv_api import Paper
 from research_radar.job_log import RunSkipped
+from research_radar.settings import HISTORY_START
 
 DAY = date(2026, 12, 1)
 
@@ -80,7 +81,26 @@ def test_does_not_read_arxiv_while_a_collection_runs(database_url, fake_arxiv):
     assert fake_arxiv.requests == 0
 
 
-def test_days_in_the_wrong_order_are_refused(capsys):
-    with pytest.raises(SystemExit):
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        (date(2026, 12, 2), DAY),
+        (HISTORY_START - timedelta(days=1), DAY),
+        (DAY, datetime.now(UTC).date()),
+    ],
+)
+def test_days_it_would_misreport_are_refused(database_url, fake_arxiv, first, last):
+    with pytest.raises(ValueError, match="the days must be in order, from 2025-11-01 through"):
+        collect.run_coverage(first, last, database_url, fake_arxiv)
+    assert fake_arxiv.requests == 0
+
+
+def test_command_says_in_one_line_why_it_did_not_run(database_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    with pytest.raises(SystemExit, match="error: the days must be in order"):
         cli.main(["coverage", "--from", "2026-12-02", "--through", "2026-12-01"])
-    assert "--from is after --through" in capsys.readouterr().err
+    with psycopg.connect(database_url) as other:
+        other.execute("SELECT pg_advisory_lock(%s)", (collect.COLLECTION_LOCK,))
+        with pytest.raises(SystemExit, match="error: another collection job is running"):
+            cli.main(["coverage", "--from", "2026-12-01", "--through", "2026-12-01"])

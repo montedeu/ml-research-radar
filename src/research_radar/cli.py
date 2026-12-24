@@ -240,10 +240,12 @@ def main(argv: list[str] | None = None) -> None:
         collect.check()
     elif args.command == "coverage":
         from research_radar import collect
+        from research_radar.job_log import RunSkipped
 
-        if args.first > args.through:
-            parsers["coverage"].error("--from is after --through")
-        collect.run_coverage(args.first, args.through)
+        try:
+            collect.run_coverage(args.first, args.through)
+        except (ValueError, RunSkipped) as error:
+            raise SystemExit(f"error: {error}") from error
     elif args.command == "backfill":
         from research_radar import collect
 

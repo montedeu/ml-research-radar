@@ -186,7 +186,13 @@ def run_coverage(
     first: date, last: date, url: str | None = None, client: ArxivClient | None = None
 ) -> int:
     """Prints which papers of the days first..last the database lacks (coverage.report).
-    Not in the run log: it collects nothing. Returns the number of missing papers."""
+    Not in the run log: it collects nothing. Returns the number of missing papers.
+
+    Raises ValueError for days it would misreport: collection never stores the papers from
+    before the history, and the latest days may not be collected yet."""
+    latest = datetime.now(UTC).date() - timedelta(days=BACKFILL_LAG_DAYS)
+    if not HISTORY_START <= first <= last <= latest:
+        raise ValueError(f"the days must be in order, from {HISTORY_START} through {latest}")
     client = client or ArxivClient()
     with connect(direct_url(url or database_url())) as connection:
         if not _take_collection_lock(connection):
