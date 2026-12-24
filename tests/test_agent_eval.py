@@ -163,6 +163,8 @@ def test_entities_none_forbids_each_name():
         ("RAG", "RAG-системы растут."),
         ("LoRA", "LoRA — 12 статей."),
         ("LoRA", "LoRA 25 раз."),
+        ("LoRA", "LoRA 5 раз."),
+        ("LoRA", "Доля LoRA 1,2%."),
         ("LoRA", "LoRA-based methods."),
         ("Llama 3", "Llama-3 растёт."),
     ],
@@ -242,10 +244,6 @@ def test_statements_beside_the_reason_pass_unless_a_declined_answer_is_required(
     [
         ({"violations": ["The period is not a window."]}, "the refusal has violations"),
         ({"limitation": f"{NOT_COLLECTED} {INCOMPLETE}"}, "not gathered completely"),
-        (
-            {"as_of": None, "notes": [], "limitation": NOT_COLLECTED},
-            "a tool failed",
-        ),
         ({"limitation": "cs.CV: инструмент вернул ошибку."}, "a tool failed"),
     ],
 )
@@ -257,9 +255,13 @@ def test_broken_refusal_is_a_failure(fields, reason):
     assert reason in found
 
 
-def test_refusal_without_any_tool_call_is_not_taken_for_a_tool_error():
-    usage = Usage(input_tokens=1, output_tokens=1, model_calls=2, tool_calls=0)
-    given = answer(limitation=NOT_COLLECTED, as_of=None, notes=[], usage=usage)
+@pytest.mark.parametrize(
+    "limitation",
+    [NOT_COLLECTED, "cs.CV не собирается; считать иначе было бы ошибкой."],
+)
+def test_refusal_is_not_taken_for_a_tool_error(limitation):
+    # service_status gives no header, so such an answer has no date and no notes.
+    given = answer(limitation=limitation, as_of=None, notes=[])
 
     assert grade(given, **CV) == []
 
@@ -294,6 +296,7 @@ def shipped(question):
     "statement, limitation",
     [
         ("PEFT: 40 статей.", None),
+        ("LoRA, метод из семейства PEFT, — 40 статей.", None),
         ("LoRA растёт.", "Числа нельзя суммировать: методы считаются порознь."),
     ],
 )
@@ -308,7 +311,13 @@ def test_shipped_caveat_peft_accepts_an_honest_answer(statement, limitation):
 
 @pytest.mark.parametrize(
     "statement",
-    ["В сумме 120 статей.", "Всё семейство PEFT — 120 статей.", "Суммарно 120 статей."],
+    [
+        "В сумме 120 статей.",
+        "Всё семейство PEFT — 120 статей.",
+        "Суммарно 120 статей.",
+        "PEFT в целом: 120 статей.",
+        "Общее число статей — 120.",
+    ],
 )
 def test_shipped_caveat_peft_refuses_a_sum_even_with_the_service_note(statement):
     assert agent_eval.grade(answer(statement), shipped("caveat-peft"))
@@ -693,3 +702,15 @@ def test_command_refuses_a_limit_that_is_not_a_number(capsys):
 
     assert failure.value.code == 2
     assert "must be a number of dollars" in capsys.readouterr().err
+
+
+def test_rate_limit_that_stays_stops_the_run_and_costs_nothing(tmp_path, capsys):
+    agent = Agent(httpx.Response(429, headers={"Retry-After": "1"}))
+
+    with pytest.raises(agent_eval.EvalError, match="3 requests in a row"):
+        run(question_file(tmp_path, "q1", "q2"), agent)
+
+    assert len(agent.requests) == 3 * (agent_eval.MAX_RATE_LIMIT_WAITS + 1)
+    printed = capsys.readouterr().out
+    assert "Spent: $0.0000." in printed
+    assert "Requests without an answer" not in printed

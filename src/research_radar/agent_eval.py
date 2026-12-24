@@ -131,7 +131,23 @@ _HYPHEN = "[-‐‑‒–—−]"
 _DESCRIBING = "(?:based|like|style)"
 # What follows a name as its version or size: "Llama 3 8B". Numbers of two digits and more
 # are left to be counts.
-_VERSION = r"(?:v?\d(?!\d)(?:\.\d+)*[a-z]?|\d+(?:\.\d+)?[bmk])(?!\w)"
+# A digit before "%", "раз", "стат..." or a decimal comma is a number of something.
+_VERSION = r"(?:v?\d(?!\d)(?:\.\d+)*[a-z]?|\d+(?:\.\d+)?[bmk])(?!\w|,\d|\s*%|\s+(?:раз|стат))"
+
+
+# The answer does not carry the errors of its tool calls, so only a limitation that names
+# one can be seen. A bare "ошибк" would also catch "adding them up would be a mistake".
+_TOOL_ERRORS = [
+    "ошибка инструмент",
+    "ошибку инструмент",
+    "ошибки инструмент",
+    "ошибкой инструмент",
+    "вернул ошибк",
+    "вернули ошибк",
+    "не удалось получить",
+    "недоступ",
+    "tool error",
+]
 
 
 def _plain(text: str) -> str:
@@ -157,13 +173,6 @@ def _holds(text: str, words: list[str] | None) -> bool:
     return any(_plain(word) in _plain(text) for word in words or [])
 
 
-def _tools_failed(answer: AgentAnswer) -> bool:
-    """The answer does not say which calls failed. Calls that left neither a date nor a
-    note gave no header; a limitation may also name the error itself."""
-    nothing = answer.usage.tool_calls > 0 and answer.as_of is None and not answer.notes
-    return nothing or _holds(answer.limitation or "", ["ошибк", "error"])
-
-
 def _refusal_reasons(answer: AgentAnswer, expect: Expect) -> list[str]:
     reasons = []
     if expect.declined_required and not answer.declined:
@@ -181,7 +190,7 @@ def _refusal_reasons(answer: AgentAnswer, expect: Expect) -> list[str]:
         reasons.append(f"the refusal has violations: {' '.join(answer.violations)}")
     if INCOMPLETE in (answer.limitation or ""):
         reasons.append("the data was not gathered completely")
-    if _tools_failed(answer):
+    if _holds(answer.limitation or "", _TOOL_ERRORS):
         reasons.append("a tool failed: that is no reason to refuse")
     return reasons
 
@@ -378,9 +387,9 @@ def _evaluate(
                 answer = ask({"question": question.text, "as_of": as_of.isoformat()})
                 if isinstance(answer, Failure):
                     reasons = [answer.reason]
+                    failures_in_a_row += 1
                     if answer.paid:
                         unanswered += 1
-                        failures_in_a_row += 1
                         spent += estimate
                 else:
                     failures_in_a_row = 0
