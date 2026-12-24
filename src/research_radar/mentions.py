@@ -12,7 +12,7 @@ class Mention(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entity_type: EntityType
-    spelling: str  # as in the abstract, never rewritten (docs/adr/0002)
+    spelling: str  # as in the abstract (docs/adr/0002)
     expansion: str | None = None  # full form of an abbreviation, if the abstract spells it out
 
     @field_validator("spelling")
