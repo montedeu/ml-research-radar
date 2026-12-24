@@ -4,7 +4,14 @@ from datetime import date
 
 import pytest
 
-from research_radar.citations import DraftAnswer, DraftStatement, Evidence, Period, check
+from research_radar.citations import (
+    DraftAnswer,
+    DraftStatement,
+    Evidence,
+    Period,
+    bare_id,
+    check,
+)
 
 AS_OF = date(2026, 10, 31)
 LAST = Period(date_from=date(2026, 10, 22), date_to=AS_OF)
@@ -190,3 +197,67 @@ def test_a_known_id_and_other_numbers_in_the_text_pass(text):
     answer.statements[0].text = text
 
     assert check(answer, evidence()) == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "10.48550/arXiv.2610.99999",
+        "см.2610.99999",
+        "hep-th/9901001",
+        "math.GT/0309136",
+        "arXiv:1210.4567",
+        "1210.4567 (arXiv)",
+    ],
+)
+def test_forms_of_an_id_found_in_prose(written):
+    (violation,) = check(refusal(f"Look at {written}"), evidence())
+
+    assert violation.rule == "unknown_citation"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "cost/1000000",
+        "tokens/1234567",
+        "costat/1234567",
+        "1210.4567",
+        "2613.00001",
+        "3.2511.00001",
+    ],
+)
+def test_numbers_that_are_not_ids(written):
+    assert check(refusal(f"Look at {written}"), evidence()) == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f"arXiv:{PAPER}v2",
+        f"https://arxiv.org/abs/{PAPER}",
+        f"10.48550/arXiv.{PAPER}",
+        f"https://doi.org/10.48550/arXiv.{PAPER}",
+    ],
+)
+def test_a_prefix_is_not_part_of_the_id(written):
+    assert bare_id(written) == PAPER
+    assert check(draft(ids=(written,)), evidence()) == []
+
+
+def test_an_id_of_the_question_may_be_in_the_limitation_only():
+    found = evidence()
+    found.asked_ids = {"2610.99999"}
+
+    assert check(refusal("2610.99999 is not in the database."), found) == []
+    assert rules(draft(ids=("2610.99999",)), found) == ["unknown_citation"]
+    cited = draft()
+    cited.statements[0].text = "As 2610.99999 shows."
+    assert rules(cited, found) == ["unknown_citation"]
+
+
+def test_no_pair_is_required_when_no_answer_has_entities():
+    found = evidence(result={**rising(), "entities": []})
+
+    # The only rule broken is the citation: the answer without entities returned no paper.
+    assert rules(draft(periods=()), found) == ["unknown_citation"]
