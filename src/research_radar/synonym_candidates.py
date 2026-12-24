@@ -48,6 +48,24 @@ class Candidates:
     # abbreviation to look at by hand -> {expansion or dictionary name: number of papers}
     conflicts: dict[str, dict[str, int]]
 
+    def at_least(self, papers: int) -> "Candidates":
+        """Without the pairs of fewer papers, and the conflicts whose readings together have
+        fewer. A conflict keeps its rare readings: they are what makes it one. It also keeps
+        the rare conflicts that share a name with it: named apart, they would split the entity.
+        """
+        names = {
+            key: {key, *map(normal_form, readings)} for key, readings in self.conflicts.items()
+        }
+        kept = {key for key in names if sum(self.conflicts[key].values()) >= papers}
+        shown = set().union(*(names[key] for key in kept))
+        while linked := {k for k in names if k not in kept and not names[k].isdisjoint(shown)}:
+            kept |= linked
+            shown = shown.union(*(names[key] for key in linked))
+        return Candidates(
+            pairs={key: pair for key, pair in self.pairs.items() if pair[1] >= papers},
+            conflicts={k: readings for k, readings in self.conflicts.items() if k in kept},
+        )
+
 
 def find_pairs(abstract: str) -> list[Pair]:
     """Pairs written as "Long Form (ABBR)" or "ABBR (Long Form)", each once, in text order."""

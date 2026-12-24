@@ -20,6 +20,7 @@ COMMANDS = {
     "full-run": "estimate and, with --confirm, send the whole history to extraction (paid)",
     "sample-run": "estimate and, with --confirm, send a sample of the history (paid)",
     "run-report": "print what an extraction run cost and returned, and compare it with another",
+    "synonym-candidates": "print the abbreviation pairs of the abstracts, to approve by hand",
     "abandon-batch": "give up a batch stuck in 'sending' or 'submitted' (its cost stays spent)",
     "measure": "compare an extraction run with the gold set and log the measurement",
     "measurements": "print the latest 'before' and 'after' measurements of extraction quality",
@@ -161,6 +162,9 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="with --confirm: give up the batches left in 'sending' (their cost stays in the "
         "spent total) and continue",
+    )
+    parsers["synonym-candidates"].add_argument(
+        "--min-papers", type=_positive, default=10, help="leave out rarer pairs and conflicts"
     )
     abandon = parsers["abandon-batch"]
     abandon.add_argument("batch_id", type=_positive, help="the extraction batch id")
@@ -339,6 +343,23 @@ def main(argv: list[str] | None = None) -> None:
                     print(samples.compare(connection, args.run, args.against, show=args.show))
             except ValueError as error:
                 raise SystemExit(f"error: {error}") from error
+    elif args.command == "synonym-candidates":
+        import tempfile
+
+        from research_radar import database, synonym_candidates
+
+        with database.connect() as connection:
+            try:
+                candidates = synonym_candidates.collect_candidates(connection)
+            except ValueError as error:  # read_synonyms refused the dictionary file
+                raise SystemExit(f"error: {error}") from error
+        # Printed and not left on disk: the job in the cloud has none that lasts.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidates.csv"
+            synonym_candidates.write_candidates_csv(candidates.at_least(args.min_papers), path)
+            print(path.read_text(encoding="utf-8"))
+            print("conflicts")
+            print(path.with_suffix(".conflicts.csv").read_text(encoding="utf-8"))
     elif args.command == "abandon-batch":
         from research_radar import database, extraction
 
