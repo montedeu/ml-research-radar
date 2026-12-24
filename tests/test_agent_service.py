@@ -312,11 +312,16 @@ def test_question_deadline_is_inside_the_cloud_run_request_timeout():
 GCLOUD = """#!/bin/sh
 echo "$*" >> "$CALLS"
 case "$*" in
+  *get-iam-policy*) [ -z "$POLICY_FAILS" ] || exit 1; echo "$POLICY" ;;
   *"describe radar-mcp --format=value"*) echo https://mcp.example ;;
   *"services describe"*format=json*) [ -z "$DESCRIBE_FAILS" ] || exit 1; echo "$SERVICE" ;;
   *"services describe"*) [ -n "$SERVICE" ] || exit 1 ;;
 esac
 """
+
+
+PUBLIC = '{"bindings": [{"role": "roles/run.invoker", "members": ["allUsers"]}]}'
+CLOSED = '{"etag": "BwY"}'
 
 
 def run_step(tmp_path, name, **environment):
@@ -343,6 +348,9 @@ def run_step(tmp_path, name, **environment):
             "IMAGE": "image",
             "SERVICE": "",
             "DESCRIBE_FAILS": "",
+            "POLICY": PUBLIC,
+            "POLICY_FAILS": "",
+            "UNPROVEN": "",
             **environment,
         },
         capture_output=True,
@@ -391,9 +399,14 @@ def test_deploy_stops_when_the_serving_revision_cannot_be_read(tmp_path, name):
     assert not [call for call in calls if call.startswith("run deploy ")]
 
 
-def test_failed_first_deploy_of_the_agent_takes_public_access_back(tmp_path):
+@pytest.mark.parametrize(
+    "environment",
+    # A first deploy; and a later one next to a revision that never passed the check.
+    [{"SERVING": "", "UNPROVEN": "true"}, {"SERVING": "rev-1", "UNPROVEN": "true"}],
+)
+def test_failed_deploy_of_an_unproven_agent_takes_public_access_back(tmp_path, environment):
     step = STEPS["Undo a failed deploy of the agent"]
-    code, calls, _ = run_step(tmp_path, step["name"], SERVICE=SERVING, SERVING="")
+    code, calls, _ = run_step(tmp_path, step["name"], SERVICE=SERVING, **environment)
 
     assert code == 0
     assert [call for call in calls if "iam-policy-binding" in call] == [
@@ -402,6 +415,7 @@ def test_failed_first_deploy_of_the_agent_takes_public_access_back(tmp_path):
     ]
     assert not [call for call in calls if "update-traffic" in call]
     assert "steps.agent.outputs.unproven == 'true'" in step["if"]
+    assert step["env"]["UNPROVEN"] == "${{ steps.agent.outputs.unproven }}"
 
 
 def test_failed_later_deploy_of_the_agent_goes_back_and_stays_public(tmp_path):
@@ -412,6 +426,25 @@ def test_failed_later_deploy_of_the_agent_goes_back_and_stays_public(tmp_path):
     assert code == 0
     assert [call for call in calls if "update-traffic" in call and "rev-1=100" in call]
     assert not [call for call in calls if "iam-policy-binding" in call]
+
+
+def test_serving_revision_of_a_closed_agent_is_unproven_and_keeps_the_traffic(tmp_path):
+    code, calls, written = run_step(
+        tmp_path, "Deploy a candidate revision of the agent", SERVICE=SERVING, POLICY=CLOSED
+    )
+
+    assert (code, written) == (0, {"serving": "radar-agent-00001", "unproven": "true"})
+    assert "--no-traffic" in deploy_call(calls)
+
+
+def test_agent_deploy_stops_when_its_access_cannot_be_read(tmp_path):
+    code, calls, written = run_step(
+        tmp_path, "Deploy a candidate revision of the agent", SERVICE=SERVING, POLICY_FAILS="yes"
+    )
+
+    assert code != 0
+    assert written == {}
+    assert not [call for call in calls if call.startswith("run deploy ")]
 
 
 def test_application_refuses_an_empty_token():
