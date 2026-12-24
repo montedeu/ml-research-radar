@@ -261,6 +261,21 @@ def test_comparison_counts_what_the_runs_agree_on_and_shows_the_rest(history):
     assert re.search(rf"only {first}: model: bert\nonly {second}: method: bert", text)
 
 
+def test_growth_of_a_run_is_shown_with_its_own_threshold(history):
+    model = FakeModel()
+    run_id = send(history, model, papers=100)
+    model.answers = {
+        r.arxiv_id: answer(r.arxiv_id, *([("method", "LoRA")] if r.arxiv_id > "2602" else []))
+        for r in model.sent[0]
+    }
+    extraction.collect(history, model, 1)
+
+    text = samples.growth_report(history, run_id, as_of=THROUGH, min_mentions=8)
+
+    assert "new: 1\n  lora (method): 0/" in text
+    assert "rising: 0" in text and "fading: 0" in text
+
+
 def test_cli_sends_nothing_without_confirm(history, database_url, monkeypatch, capsys):
     model = FakeModel()
     monkeypatch.setenv("DATABASE_URL", database_url)

@@ -73,3 +73,13 @@ def _stands_in(spelling: str, text: str, *, join_indexes: bool) -> bool:
     pattern = between.join([*map(re.escape, words[:-1]), _either_number(words[-1])])
     padded = f" {' '.join(_words(text, join_indexes=join_indexes))} "
     return re.search(f" {pattern} ", padded) is not None
+
+
+# A number of parameters, on its own or at the end of a name's part: 8B, 8x7B, 270M.
+_PARAMETERS = re.compile(r"(?<=\w)[-\s_]+(?:\d+x)?\d+(?:\.\d+)?[BbM](?![\w.])")
+
+
+def without_size(model: str) -> str:
+    """A model's name without its number of parameters: the size is no part of the name (ADR
+    0001), and the model leaves it in more often than not when told to drop it."""
+    return _PARAMETERS.sub("", model)

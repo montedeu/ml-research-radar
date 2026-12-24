@@ -21,7 +21,7 @@ from research_radar.settings import (
 )
 
 IDS = [f"2511.0000{n}" for n in range(1, 6)]
-OTHER_CONFIG = RequestConfig(reasoning=False)
+OTHER_CONFIG = RequestConfig(reasoning=True)
 
 
 _CLIENTS = itertools.count()

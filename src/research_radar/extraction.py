@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from research_radar.mentions import PaperMentions
-from research_radar.named_in import is_named_in
+from research_radar.named_in import is_named_in, without_size
 from research_radar.normalize import normal_form
 from research_radar.papers import text_hash
 from research_radar.settings import (
@@ -93,8 +93,10 @@ MESSAGE_TEMPLATE = "Title: {title}\n\nAbstract: {abstract}"
 class RequestConfig:
     """What a run fixes about its requests besides the model and the texts."""
 
-    # False: the request switches the model's reasoning off.
-    reasoning: bool = True
+    # False: the request switches the model's reasoning off. Off by the pilot of 24 December
+    # 2026 (#6): with reasoning the model missed names that stand in the text more often, one
+    # paper's all; without it there are more one-off names, which no threshold lets through.
+    reasoning: bool = False
     max_output_tokens: int = EXTRACTION_MAX_OUTPUT_TOKENS
 
 
@@ -708,16 +710,19 @@ def _store(
     rows: dict[tuple[str, str], tuple[str, str | None]] = {}
     counts: Counter = Counter()
     for mention in result.mentions.mentions:
-        form = normal_form(mention.spelling)
+        spelling = mention.spelling
+        if mention.entity_type == "model":
+            spelling = without_size(spelling)
+        form = normal_form(spelling)
         if not form:
             continue
-        if text is not None and not is_named_in(mention.spelling, text):
+        if text is not None and not is_named_in(spelling, text):
             counts["not_in_text"] += 1
             continue
         if form in stop_list():
             counts["stop_listed"] += 1
             continue
-        key = (mention.entity_type, mention.spelling)
+        key = (mention.entity_type, spelling)
         earlier = rows[key][1] if key in rows else None
         rows[key] = (form, earlier or mention.expansion)
     with connection.cursor() as cursor:

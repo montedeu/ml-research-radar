@@ -175,7 +175,7 @@ def test_collect_stores_mentions_with_normal_form_and_expansion(connection):
     assert mention_rows(connection) == [
         ("2511.00001", "dataset", "FLORES-200", "flores 200", None),
         ("2511.00001", "method", "LoRA", "lora", "Low-Rank Adaptation"),
-        ("2511.00001", "model", "Llama 3.1 8B", "llama 3.1 8b", None),
+        ("2511.00001", "model", "Llama 3.1", "llama 3.1", None),
         ("2511.00001", "task", "machine translation", "machine translation", None),
     ]
     assert connection.execute("SELECT status FROM extraction_batch").fetchone() == ("collected",)

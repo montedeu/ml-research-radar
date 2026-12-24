@@ -14,11 +14,11 @@ from decimal import Decimal
 
 import psycopg
 
-from research_radar import extraction
+from research_radar import extraction, growth
 from research_radar.database import require_direct
 from research_radar.extraction import ModelClient, RequestConfig
 from research_radar.named_in import is_named_in
-from research_radar.settings import EXTRACTION_BATCH_SIZE, EXTRACTION_CEILING_USD
+from research_radar.settings import CATEGORIES, EXTRACTION_BATCH_SIZE, EXTRACTION_CEILING_USD
 
 log = logging.getLogger(__name__)
 
@@ -283,6 +283,33 @@ def report(connection: psycopg.Connection, run_id: int) -> str:
     ]
     lines.append(f"Stored spellings that are not in the paper's text: {len(made_up)}")
     lines += made_up[:50]
+    return "\n".join(lines)
+
+
+def growth_report(
+    connection: psycopg.Connection, run_id: int, *, as_of: date, min_mentions: int, limit: int = 40
+) -> str:
+    """What the growth query says about the run, to look at before the whole history is paid
+    for. A sample has fewer papers than the history, so the threshold is given."""
+    lines = []
+    rows = growth.entity_growth(
+        connection,
+        run_id=run_id,
+        category=CATEGORIES[0],
+        as_of=as_of,
+        min_mentions=min_mentions,
+        new_max_previous=min(growth.DEFAULT_NEW_MAX_PREVIOUS, max(1, min_mentions // 4)),
+    )
+    for kind in ("rising", "new", "fading"):
+        found = [row for row in rows if row.kind == kind]
+        lines.append(f"{kind}: {len(found)}")
+        lines += [
+            f"  {row.canonical_name} ({row.entity_type}):"
+            f" {row.mentions_previous}/{row.papers_previous}"
+            f" -> {row.mentions_last}/{row.papers_last}"
+            + ("" if row.ratio is None else f", ratio {row.ratio:.2f}")
+            for row in found[:limit]
+        ]
     return "\n".join(lines)
 
 
