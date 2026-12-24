@@ -252,13 +252,16 @@ ask_default() {
 # first, nothing when there is none or no such secret, and fails when the list can't be read.
 # Only stdout counts as the list: gcloud reports an empty one on stderr.
 enabled_versions() {
-  local list
+  local list problem
   if list=$(gcloud secrets versions list "$1" --project="$GCP_PROJECT_ID" \
               --filter=state=ENABLED --sort-by=~createTime --format='value(name)' 2>/dev/null); then
     printf '%s' "$list"
     return
   fi
-  [[ "$(gcloud secrets describe "$1" --project="$GCP_PROJECT_ID" 2>&1)" == *NOT_FOUND* ]]
+  problem=$(gcloud secrets describe "$1" --project="$GCP_PROJECT_ID" 2>&1 >/dev/null) || true
+  [[ "$problem" == *NOT_FOUND* ]] && return
+  [[ -z "$problem" ]] || printf '%s\n' "$problem" >&2
+  return 1
 }
 
 # store_secret NAME VALUE adds VALUE as a new version of the Secret Manager secret NAME
@@ -269,13 +272,14 @@ enabled_versions() {
 # the value, to the terminal and to a file under its config directory.
 store_secret() {
   local name="$1" value="$2" old version
-  if ! gcloud secrets describe "$name" --project="$GCP_PROJECT_ID" >/dev/null 2>&1; then
+  # Only "not found" means it has to be created: any other failure shows up below.
+  if [[ "$(gcloud secrets describe "$name" --project="$GCP_PROJECT_ID" 2>&1)" == *NOT_FOUND* ]]; then
     run gcloud secrets create "$name" --project="$GCP_PROJECT_ID" --replication-policy=automatic
   fi
-  if ! old=$(enabled_versions "$name"); then
-    warn "Could not list the versions of $name: the old ones stay enabled."
-    SKIPPED+=("disable the old versions of the secret $name (the free allowance counts enabled ones)")
-  fi
+  until old=$(enabled_versions "$name"); do
+    warn "Could not list the versions of the secret $name."
+    confirm "Retry it? (No: the old versions stay enabled and count against the free allowance)" || break
+  done
   printf '  %s$ gcloud secrets versions add %s --data-file=-%s\n' "$DIM" "$name" "$RESET"
   until printf '%s' "$value" | CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions add "$name" \
           --project="$GCP_PROJECT_ID" --data-file=- --format=none --no-log-http; do
@@ -374,7 +378,8 @@ store_anthropic_keys() {
           else
             warn "That is the agent key again: extraction needs a key of its own; try again."
           fi
-          note "If the two secrets hold each other's keys, create a new key for one of them first."
+          (( OTHER_READ )) &&
+            note "If the two secrets hold each other's keys, create a new key for one of them first."
           continue
         fi
         # Counting tokens is free and goes through the Messages path with the job's own model,
@@ -664,6 +669,7 @@ if (( ! SKIP_NEON )); then
   step "Keep branch 'main', the default database and role; turn connection pooling OFF"
   step "(the direct string avoids PgBouncer quirks; one Cloud Run instance needs no pool)."
   step "Copy the connection string (postgresql://…neon.tech/…?sslmode=require…)."
+  export -n DATABASE_URL # exported in the shell, it would pass the new value to every command
   while :; do
     ask_secret DATABASE_URL "Paste the connection string (hidden):"
     [[ "$DATABASE_URL" =~ ^postgres(ql)?://.+@.+ ]] && break
@@ -688,6 +694,7 @@ if has_secret "$TOKEN_SECRET"; then
   confirm "Generate a new token?" || SKIP_TOKEN=1
 fi
 if (( ! SKIP_TOKEN )); then
+  export -n MCP_TOKEN
   MCP_TOKEN=$(openssl rand -hex 32)
   store_secret "$TOKEN_SECRET" "$MCP_TOKEN"
   unset MCP_TOKEN
@@ -695,7 +702,7 @@ fi
 run gcloud secrets add-iam-policy-binding "$TOKEN_SECRET" --project="$GCP_PROJECT_ID" \
   --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
 note "To read it later:"
-note "  CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=$TOKEN_SECRET --project=$GCP_PROJECT_ID"
+note "  CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=$TOKEN_SECRET --project=$GCP_PROJECT_ID --no-log-http"
 pause
 
 # ── 11 ────────────────────────────────────────────────────────────────────

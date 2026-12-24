@@ -274,12 +274,17 @@ def test_failed_listing_is_not_read_as_a_missing_key(wizard):
     assert "Paste the key for anthropic-agent-key" not in out
 
 
-def test_old_versions_that_could_not_be_listed_are_reported(wizard):
+def test_new_value_is_stored_when_the_old_versions_could_not_be_listed(wizard):
     wizard.put(EXTRACTION_SECRET, "old")
-    script = f"store_secret {EXTRACTION_SECRET} value; printf '%s\\n' \"${{SKIPPED[@]}}\""
-    out = wizard.run(script=script, FAKE_LIST_FAILS=EXTRACTION_SECRET)
 
-    assert f"disable the old versions of the secret {EXTRACTION_SECRET}" in out
+    out = wizard.run(
+        "y",
+        "n",
+        script=f"store_secret {EXTRACTION_SECRET} value",
+        FAKE_LIST_FAILS=EXTRACTION_SECRET,
+    )
+
+    assert out.count("Could not list the versions of the secret") == 2
     assert wizard.stored(EXTRACTION_SECRET) == "value"
 
 
@@ -290,3 +295,7 @@ def test_swapped_keys_are_explained(wizard):
     out = wizard.run("y", EXTRACTION, "", "n")
 
     assert "create a new key for one of them first" in out
+
+
+def test_advice_on_swapped_keys_is_not_given_for_a_key_pasted_twice(wizard):
+    assert "create a new key for one of them first" not in wizard.run(EXTRACTION, EXTRACTION, AGENT)
