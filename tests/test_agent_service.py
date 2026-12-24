@@ -311,16 +311,17 @@ def test_question_deadline_is_inside_the_cloud_run_request_timeout():
 
 
 # The deploy's own scripts, run by bash with a gcloud that only records what it was asked.
+# SERVICE is what `describe --format=json` says; empty means there is no such service.
 GCLOUD = """#!/bin/sh
 echo "$*" >> "$CALLS"
 case "$*" in
   *get-iam-policy*) [ -z "$POLICY_FAILS" ] || exit 1; echo "$POLICY" ;;
+  *"services list"*) [ -z "$LIST_FAILS" ] || exit 1; [ -z "$SERVICE" ] || echo found ;;
   *"describe radar-mcp --format=value"*) echo https://mcp.example ;;
   *"services describe"*format=json*) [ -z "$DESCRIBE_FAILS" ] || exit 1; echo "$SERVICE" ;;
   *"services describe"*) [ -n "$SERVICE" ] || exit 1 ;;
 esac
 """
-
 
 PUBLIC = '{"bindings": [{"role": "roles/run.invoker", "members": ["allUsers"]}]}'
 CLOSED = '{"etag": "BwY"}'
@@ -332,6 +333,10 @@ def run_step(tmp_path, name, **environment):
     gcloud = tmp_path / "gcloud"
     gcloud.write_text(GCLOUD)
     gcloud.chmod(0o755)
+    # The promotion step ends with the smoke test, which has tests of its own.
+    python = tmp_path / "python3"
+    python.write_text("#!/bin/sh\n")
+    python.chmod(0o755)
     calls, output, summary = (tmp_path / part for part in ("calls", "output", "summary"))
     for file in (calls, output, summary):
         file.write_text("")
@@ -353,10 +358,13 @@ def run_step(tmp_path, name, **environment):
             "POLICY": PUBLIC,
             "POLICY_FAILS": "",
             "UNPROVEN": "",
+            "LIST_FAILS": "",
+            "CLOUDSDK_RUN_REGION": "europe-west1",
             **environment,
         },
         capture_output=True,
         text=True,
+        cwd=ROOT,
     )
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     return done.returncode, calls.read_text().splitlines(), outputs
@@ -368,37 +376,79 @@ def deploy_call(calls):
 
 
 SERVING = '{"status": {"traffic": [{"percent": 100, "revisionName": "radar-agent-00001"}]}}'
+# The same, with the tag a promotion leaves on the revision it replaced.
+WITH_PREVIOUS = (
+    '{"status": {"traffic": [{"percent": 100, "revisionName": "radar-agent-00002"},'
+    ' {"tag": "previous", "revisionName": "radar-agent-00001"}]}}'
+)
+DEPLOY_STEPS = [
+    "Deploy a candidate revision of the MCP server",
+    "Deploy a candidate revision of the agent",
+]
 
 
 @pytest.mark.parametrize(
-    "service, outputs, no_traffic",
-    [
-        ("", {"serving": "", "unproven": "true"}, False),
-        # A service left by a first creation that failed: no revision serves.
-        ('{"status": {}}', {"serving": "", "unproven": "true"}, False),
-        (SERVING, {"serving": "radar-agent-00001"}, True),
-    ],
+    "name, unproven", list(zip(DEPLOY_STEPS, [{}, {"unproven": "true"}], strict=True))
 )
-def test_agent_gets_no_traffic_only_next_to_a_serving_revision(
-    tmp_path, service, outputs, no_traffic
-):
-    code, calls, written = run_step(
-        tmp_path, "Deploy a candidate revision of the agent", SERVICE=service
-    )
-
-    assert (code, written) == (0, outputs)
-    assert ("--no-traffic" in deploy_call(calls)) == no_traffic
-
-
 @pytest.mark.parametrize(
-    "name",
-    ["Deploy a candidate revision of the MCP server", "Deploy a candidate revision of the agent"],
+    "service",
+    # No service, and one left by a first creation that failed: no revision serves.
+    ["", '{"status": {}}'],
 )
-def test_deploy_stops_when_the_serving_revision_cannot_be_read(tmp_path, name):
-    code, calls, _ = run_step(tmp_path, name, SERVICE=SERVING, DESCRIBE_FAILS="yes")
+def test_first_deploy_gets_traffic(tmp_path, name, unproven, service):
+    code, calls, written = run_step(tmp_path, name, SERVICE=service)
+
+    assert (code, written) == (0, {"serving": "", **unproven})
+    assert "--no-traffic" not in deploy_call(calls)
+
+
+@pytest.mark.parametrize("name", DEPLOY_STEPS)
+def test_deploy_next_to_a_serving_revision_gets_no_traffic(tmp_path, name):
+    code, calls, written = run_step(tmp_path, name, SERVICE=SERVING)
+
+    assert (code, written) == (0, {"serving": "radar-agent-00001"})
+    assert "--no-traffic" in deploy_call(calls)
+    service = "radar-mcp" if "MCP" in name else "radar-agent"
+    assert [call for call in calls if "services list" in call] == [
+        f"run services list --region=europe-west1 --filter=metadata.name={service}"
+        " --format=value(metadata.name)"
+    ]
+
+
+@pytest.mark.parametrize("name", DEPLOY_STEPS)
+@pytest.mark.parametrize("failing", ["LIST_FAILS", "DESCRIBE_FAILS"])
+def test_deploy_stops_when_the_service_cannot_be_read(tmp_path, name, failing):
+    code, calls, written = run_step(tmp_path, name, SERVICE=SERVING, **{failing: "yes"})
 
     assert code != 0
+    assert written == {}
     assert not [call for call in calls if call.startswith("run deploy ")]
+
+
+@pytest.mark.parametrize(
+    "unproven, service, tags",
+    [
+        ("", SERVING, "--update-tags previous=rev-1"),
+        ("true", WITH_PREVIOUS, "--remove-tags previous"),
+        ("true", SERVING, ""),
+    ],
+)
+def test_only_a_proven_revision_is_tagged_previous(tmp_path, unproven, service, tags):
+    step = "Send all traffic of the agent to the tested revision"
+    code, calls, _ = run_step(tmp_path, step, SERVICE=service, SERVING="rev-1", UNPROVEN=unproven)
+
+    assert code == 0
+    (call,) = [call for call in calls if "update-traffic" in call]
+    expected = f"run services update-traffic radar-agent --to-tags candidate=100 {tags} --quiet"
+    assert call.split() == expected.split()
+    assert STEPS[step]["env"]["UNPROVEN"] == "${{ steps.agent.outputs.unproven }}"
+
+
+UNDO = "Undo a failed deploy of the agent"
+REMOVE = (
+    "run services remove-iam-policy-binding radar-agent"
+    " --member=allUsers --role=roles/run.invoker --quiet"
+)
 
 
 @pytest.mark.parametrize(
@@ -407,17 +457,38 @@ def test_deploy_stops_when_the_serving_revision_cannot_be_read(tmp_path, name):
     [{"SERVING": "", "UNPROVEN": "true"}, {"SERVING": "rev-1", "UNPROVEN": "true"}],
 )
 def test_failed_deploy_of_an_unproven_agent_takes_public_access_back(tmp_path, environment):
-    step = STEPS["Undo a failed deploy of the agent"]
-    code, calls, _ = run_step(tmp_path, step["name"], SERVICE=SERVING, **environment)
+    code, calls, _ = run_step(tmp_path, UNDO, SERVICE=SERVING, **environment)
 
     assert code == 0
-    assert [call for call in calls if "iam-policy-binding" in call] == [
-        "run services remove-iam-policy-binding radar-agent"
-        " --member=allUsers --role=roles/run.invoker --quiet"
-    ]
+    assert [call for call in calls if "remove-iam" in call] == [REMOVE]
     assert not [call for call in calls if "update-traffic" in call]
-    assert "steps.agent.outputs.unproven == 'true'" in step["if"]
-    assert step["env"]["UNPROVEN"] == "${{ steps.agent.outputs.unproven }}"
+    assert "steps.agent.outputs.unproven == 'true'" in STEPS[UNDO]["if"]
+    assert STEPS[UNDO]["env"]["UNPROVEN"] == "${{ steps.agent.outputs.unproven }}"
+
+
+@pytest.mark.parametrize(
+    "environment, removals",
+    [
+        # Already closed: removing a binding that is not there is an error to gcloud.
+        ({"SERVICE": SERVING, "POLICY": CLOSED}, []),
+        # No service: the deploy step failed before creating it.
+        ({"SERVICE": ""}, []),
+        # The policy cannot be read: remove anyway, the safe side.
+        ({"SERVICE": SERVING, "POLICY_FAILS": "yes"}, [REMOVE]),
+    ],
+)
+def test_undo_removes_public_access_only_where_there_may_be_some(tmp_path, environment, removals):
+    code, calls, _ = run_step(tmp_path, UNDO, UNPROVEN="true", **environment)
+
+    assert code == 0
+    assert [call for call in calls if "remove-iam" in call] == removals
+
+
+def test_undo_fails_loudly_when_it_cannot_tell_whether_the_agent_exists(tmp_path):
+    code, calls, _ = run_step(tmp_path, UNDO, SERVICE=SERVING, UNPROVEN="true", LIST_FAILS="yes")
+
+    assert code != 0
+    assert "may still be public" in (tmp_path / "summary").read_text()
 
 
 def test_failed_later_deploy_of_the_agent_goes_back_and_stays_public(tmp_path):
@@ -447,6 +518,49 @@ def test_agent_deploy_stops_when_its_access_cannot_be_read(tmp_path):
     assert code != 0
     assert written == {}
     assert not [call for call in calls if call.startswith("run deploy ")]
+
+
+@pytest.mark.parametrize(
+    "codes, expected, pauses",
+    [
+        ([403, 403, 200], 200, 2),
+        # Not for longer than a minute in all.
+        ([403] * 20, 403, 6),
+        ([401], 401, 0),
+        ([404], 404, 0),
+        ([500], 500, 0),
+    ],
+)
+def test_smoke_test_waits_for_public_access_and_nothing_else(codes, expected, pauses, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import smoke_test
+
+    slept = []
+    clock = SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append)
+    monkeypatch.setattr(smoke_test, "time", clock)
+    answers = iter(codes)
+    monkeypatch.setattr(smoke_test, "fetch", lambda url, data=None: (next(answers), ""))
+
+    code, _ = smoke_test.fetch_when_public("https://agent.test/health", deadline=60)
+
+    assert (code, len(slept)) == (expected, pauses)
+    assert sum(slept) <= 60
+
+
+def test_smoke_test_has_one_minute_of_patience_for_all_its_checks(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import smoke_test
+
+    slept = []
+    clock = SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append)
+    monkeypatch.setattr(smoke_test, "time", clock)
+    monkeypatch.setattr(smoke_test, "fetch", lambda url, data=None: (403, ""))
+    monkeypatch.setattr(sys, "argv", ["smoke_test.py", "https://agent.test", "--agent"])
+
+    with pytest.raises(SystemExit):
+        smoke_test.main()
+
+    assert sum(slept) == 60
 
 
 def test_application_refuses_an_empty_token():
