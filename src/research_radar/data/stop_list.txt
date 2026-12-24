@@ -1,0 +1,63 @@
+# General terms that are never entities (docs/adr/0005, docs/annotation-rules.md).
+# One normal form per line. The prompt names them, and storing an answer drops them.
+# A change needs a new full run.
+
+# Classes of models: no release name, so not a model (docs/adr/0001).
+llm
+large language model
+language model
+lm
+lms
+pre trained language model
+pretrained language model
+plm
+small language model
+slm
+multimodal large language model
+multi modal large language model
+multimodal llm
+multi modal llm
+mllm
+multimodal language model
+multi modal language model
+large multimodal model
+lmm
+vision language model
+vlm
+large vision language model
+lvlm
+audio language model
+large audio language model
+large reasoning model
+lrm
+reasoning model
+foundation model
+generative model
+
+# Fields of study.
+natural language processing
+nlp
+machine learning
+deep learning
+artificial intelligence
+ai
+ais
+generative ai
+computer vision
+computational linguistic
+neural network
+deep neural network
+dnn
+
+# Words for any task or any setup.
+reasoning
+classification
+generation
+inference
+training
+evaluation
+benchmark
+optimization
+zero shot
+few shot
+multimodal

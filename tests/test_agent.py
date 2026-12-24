@@ -142,6 +142,7 @@ def test_question_gets_an_answer_with_confirmed_citations(paper):
         }
     ]
     assert (answer["verified"], answer["verified_first_try"]) == (True, True)
+    assert not answer["declined"]
     assert answer["violations"] == []
     assert answer["limitation"] is None
     assert answer["as_of"] == AS_OF.isoformat()
@@ -260,6 +261,7 @@ def test_tool_rounds_stop_at_the_limit_and_the_answer_uses_what_was_found(paper)
     assert len(model.gathered) == 6
     assert answer["usage"]["tool_calls"] == 6
     assert answer["verified"]
+    assert answer["limitation"] == agent.INCOMPLETE
 
 
 def test_tool_error_reaches_the_model_and_is_not_evidence(paper):
@@ -283,7 +285,7 @@ def test_tool_error_reaches_the_model_and_is_not_evidence(paper):
     assert answer["notes"] == []
 
 
-def test_refusal_without_statements_is_verified_and_has_a_limitation(paper):
+def test_refusal_without_statements_is_declined_and_has_a_limitation(paper):
     refusal = DraftAnswer(
         statements=[], limitation="cs.RO is not collected.", as_of=None, periods=[]
     )
@@ -291,7 +293,9 @@ def test_refusal_without_statements_is_verified_and_has_a_limitation(paper):
 
     answer = ask(model, "What rises in cs.RO?")
 
-    assert answer["verified"]
+    assert answer["declined"]
+    assert (answer["verified"], answer["verified_first_try"]) == (False, False)
+    assert answer["violations"] == []
     assert answer["statements"] == []
     assert answer["limitation"] == "cs.RO is not collected."
     assert len(model.answered) == 1
@@ -470,6 +474,8 @@ def test_tool_calls_over_the_limit_are_not_run(paper):
     assert [result["is_error"] for result in results] == [False] * 12 + [True] * 2
     assert "was not run" in results[-1]["content"]
     assert answer["usage"]["tool_calls"] == 12
+    # The model ended by itself, but two of its calls were not run.
+    assert answer["limitation"] == agent.INCOMPLETE
 
 
 def test_long_result_is_cut_and_marked_and_what_was_cut_is_not_evidence():
@@ -576,3 +582,38 @@ def test_api_client_does_not_retry_and_waits_for_a_whole_answer(monkeypatch):
     AnthropicAgentModel()
 
     assert built == {"max_retries": 0, "timeout": 180}
+
+
+def test_calls_up_to_the_limit_do_not_make_the_data_incomplete(paper):
+    many = [
+        ToolUseBlock(type="tool_use", id=f"toolu_{i}", name="service_status", input={})
+        for i in range(12)
+    ]
+    model = FakeModel([Turn(many, "tool_use", 1, 1), done_turn()], [draft(paper), draft(paper)])
+
+    answer = ask(model)
+
+    assert answer["limitation"] is None
+
+
+def test_id_of_the_question_may_be_named_in_a_refusal(paper):
+    refusal = DraftAnswer(
+        statements=[], limitation=f"{INVENTED} is not found.", as_of=None, periods=[]
+    )
+    model = FakeModel([done_turn()], [refusal])
+
+    answer = ask(model, f"What is arXiv:{INVENTED}?")
+
+    assert answer["declined"]
+    assert answer["violations"] == []
+    assert answer["limitation"] == f"{INVENTED} is not found."
+
+
+def test_link_is_built_from_the_cleaned_id(paper):
+    model = FakeModel([tool_turn(), done_turn()], [draft(f"https://arxiv.org/abs/{paper}v2")])
+
+    answer = ask(model)
+
+    assert answer["verified"]
+    (citation,) = answer["statements"][0]["citations"]
+    assert citation == {"arxiv_id": paper, "url": f"https://arxiv.org/abs/{paper}"}
