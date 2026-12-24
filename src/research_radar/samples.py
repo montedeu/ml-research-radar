@@ -291,6 +291,26 @@ def growth_report(
 ) -> str:
     """What the growth query says about the run, to look at before the whole history is paid
     for. A sample has fewer papers than the history, so the threshold is given."""
+    last, previous = connection.execute(
+        "SELECT count(*) FILTER (WHERE age < %(days)s), count(*) FILTER (WHERE age >= %(days)s)"
+        "  FROM (SELECT %(as_of)s::date - p.first_version_date AS age"
+        "          FROM paper_extraction x JOIN paper p USING (arxiv_id)"
+        "          JOIN paper_category c ON c.arxiv_id = p.arxiv_id AND c.category = %(category)s"
+        "         WHERE x.run_id = %(run)s) papers"
+        " WHERE age >= 0 AND age < 2 * %(days)s",
+        {
+            "run": run_id,
+            "as_of": as_of,
+            "days": growth.DEFAULT_WINDOW_DAYS,
+            "category": CATEGORIES[0],
+        },
+    ).fetchone()
+    if not last or not previous:
+        # The growth query divides by both.
+        raise ValueError(
+            f"the run has {previous} and {last} papers in the two windows ending on {as_of};"
+            " both need some"
+        )
     lines = []
     rows = growth.entity_growth(
         connection,

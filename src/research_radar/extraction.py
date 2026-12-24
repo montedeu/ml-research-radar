@@ -716,7 +716,8 @@ def _store(
         form = normal_form(spelling)
         if not form:
             continue
-        if text is not None and not is_named_in(spelling, text):
+        # The spelling as it was given: a name cut short here need not stand in the text.
+        if text is not None and not is_named_in(mention.spelling, text):
             counts["not_in_text"] += 1
             continue
         if form in stop_list():

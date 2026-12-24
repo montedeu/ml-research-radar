@@ -276,6 +276,16 @@ def test_growth_of_a_run_is_shown_with_its_own_threshold(history):
     assert "rising: 0" in text and "fading: 0" in text
 
 
+def test_growth_needs_papers_in_both_windows(history):
+    model = FakeModel()
+    run_id = send(history, model, papers=100)
+    model.answers = {r.arxiv_id: answer(r.arxiv_id, ("method", "LoRA")) for r in model.sent[0]}
+    extraction.collect(history, model, 1)
+
+    with pytest.raises(ValueError, match="both need some"):
+        samples.growth_report(history, run_id, as_of=date(2026, 8, 1), min_mentions=1)
+
+
 def test_cli_sends_nothing_without_confirm(history, database_url, monkeypatch, capsys):
     model = FakeModel()
     monkeypatch.setenv("DATABASE_URL", database_url)

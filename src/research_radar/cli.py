@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> None:
         help="also print what rises and fades in the run on this day (YYYY-MM-DD)",
     )
     run_report.add_argument(
-        "--min-mentions", type=_positive, default=20, help="with --growth-on: the threshold"
+        "--min-mentions", type=_positive, help="with --growth-on: the threshold (20 by default)"
     )
     run_report.add_argument(
         "--show", type=_count, default=0, help="with --against: papers to print the difference of"
@@ -168,6 +168,8 @@ def main(argv: list[str] | None = None) -> None:
         help="the gold set before or after the corrections of its labels",
     )
     args = parser.parse_args(argv)
+    if args.command == "run-report" and args.min_mentions and not args.growth_on:
+        parser.error("--min-mentions works only together with --growth-on")
     if args.command == "full-run":
         if (args.restart or args.abandon_sending) and not args.confirm:
             parser.error("--restart and --abandon-sending work only together with --confirm")
@@ -304,7 +306,7 @@ def main(argv: list[str] | None = None) -> None:
                             connection,
                             args.run,
                             as_of=args.growth_on,
-                            min_mentions=args.min_mentions,
+                            min_mentions=args.min_mentions or 20,
                         )
                     )
                 if args.against:

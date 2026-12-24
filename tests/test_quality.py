@@ -530,3 +530,10 @@ def test_paper_with_attempts_and_a_current_mark_is_not_given_up(connection, worl
     result = measure(connection, world, gold)
     assert result.given_up_papers == ()
     assert (result.overall_typed.predicted, result.overall_typed.true_positives) == (6, 3)
+
+
+def test_a_size_left_in_the_gold_is_not_an_error_of_the_run(connection, single):
+    """The run stores model names without their size (extraction._store)."""
+    extract(connection, single, "2511.00001", [("model", "Llama 3.1")])
+    result = measure(connection, single, one_paper(("model", "Llama-3.1-8B")))
+    assert (result.overall_typed.precision, result.overall_typed.recall) == (1.0, 1.0)
