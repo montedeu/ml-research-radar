@@ -77,3 +77,11 @@ AGENT_MODEL_MAX_RETRIES = 0
 AGENT_MODEL_TIMEOUT_SECONDS = 180
 # Of one request to the MCP server.
 AGENT_MCP_TIMEOUT_SECONDS = 60
+# For the whole service, counted in the memory of its single instance. One question is up to
+# eight model calls (six tool rounds, the answer and its fix).
+AGENT_REQUESTS_PER_MINUTE = 5
+# The whole of one question; past it the graph is cancelled and the answer is 504. Below
+# radar-agent's --timeout in deploy.yml (300): Cloud Run cuts a request there but leaves the
+# code running, and it would go on calling the model. The margin covers a cold start. Above
+# AGENT_MODEL_TIMEOUT_SECONDS, so that one slow call fails by its own timeout first.
+AGENT_QUESTION_TIMEOUT_SECONDS = 270

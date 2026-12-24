@@ -25,7 +25,7 @@ jobs:
     # or only half of it, and the job is skipped rather than failed.
     if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write # the GitHub OIDC token that Workload Identity Federation exchanges
@@ -37,6 +37,7 @@ jobs:
       MIGRATE_JOB: radar-migrate
       COLLECT_JOB: radar-collect
       MCP_SERVICE: radar-mcp
+      AGENT_SERVICE: radar-agent
     # Actions pinned to commits: this job holds a token that can deploy.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,16 +121,23 @@ jobs:
       # header, not a Google identity; the server itself checks the bearer token.
       - name: Deploy a candidate revision of the MCP server
         id: deploy
+        shell: bash # pipefail: a failed describe must not read as "nothing serves"
         run: |
-          traffic=()
-          if gcloud run services describe "$MCP_SERVICE" >/dev/null 2>&1; then
-            traffic=(--no-traffic) # refused when the service is created
+          source scripts/cloud_run.sh
+          serving=""
+          found=$(find_service "$MCP_SERVICE")
+          if [[ -n "$found" ]]; then
             # What serves now, recorded before anything changes: the promotion tags it
             # "previous", and a failed or cancelled deploy goes back to it.
+            # []?: a service whose creation failed has no traffic list.
             serving=$(gcloud run services describe "$MCP_SERVICE" --format=json | jq -r \
-              '[.status.traffic[] | select(.percent > 0)] | max_by(.percent) | .revisionName // empty')
-            echo "serving=$serving" >> "$GITHUB_OUTPUT"
+              '[.status.traffic[]? | select(.percent > 0)] | max_by(.percent) | .revisionName // empty')
           fi
+          echo "serving=$serving" >> "$GITHUB_OUTPUT"
+          # --no-traffic is refused when the service is created, and a service left by a
+          # failed creation has nothing to keep the traffic on.
+          traffic=()
+          [[ -n "$serving" ]] && traffic=(--no-traffic)
           gcloud run deploy "$MCP_SERVICE" \
             --image "$IMAGE" --args serve-mcp \
             --service-account "$RUNTIME_SA" \
@@ -170,3 +178,112 @@ jobs:
           gcloud run services update-traffic "$MCP_SERVICE" \
             --to-revisions "$SERVING=100" --update-tags "candidate=$SERVING" --quiet
           echo "### Deploy failed: still serving $SERVING" >> "$GITHUB_STEP_SUMMARY"
+
+      # The agent goes after the MCP server, which it reads through. These steps come after
+      # the MCP server's undo step, so a failure in them leaves that server as promoted.
+      # The same scheme: candidate without traffic, smoke test, promotion, undo.
+      # One instance: the limit of questions per minute lives in its memory.
+      # MCP_URL is the MCP server's own address, not a candidate's. --allow-unauthenticated:
+      # callers send a token, not a Google identity; the service checks it itself.
+      - name: Deploy a candidate revision of the agent
+        id: agent
+        shell: bash # pipefail: a failed describe must not read as "nothing serves"
+        run: |
+          source scripts/cloud_run.sh
+          mcp_url=$(gcloud run services describe "$MCP_SERVICE" --format='value(status.url)')
+          serving=""
+          public=""
+          found=$(find_service "$AGENT_SERVICE")
+          if [[ -n "$found" ]]; then
+            # []?: a service whose creation failed has no traffic list.
+            serving=$(gcloud run services describe "$AGENT_SERVICE" --format=json | jq -r \
+              '[.status.traffic[]? | select(.percent > 0)] | max_by(.percent) | .revisionName // empty')
+            # A service closed by the undo step below: what it serves never passed the check.
+            public=$(is_public "$AGENT_SERVICE")
+          fi
+          echo "serving=$serving" >> "$GITHUB_OUTPUT"
+          # --no-traffic is refused when the service is created, and a service left by a
+          # failed creation has nothing to keep the traffic on.
+          traffic=()
+          [[ -n "$serving" ]] && traffic=(--no-traffic)
+          # No revision that passed the check from outside: none serves, or the service is closed.
+          if [[ -z "$serving" || "$public" != true ]]; then
+            echo "unproven=true" >> "$GITHUB_OUTPUT"
+          fi
+          gcloud run deploy "$AGENT_SERVICE" \
+            --image "$IMAGE" --args serve-agent \
+            --service-account "$RUNTIME_SA" \
+            --allow-unauthenticated \
+            --min-instances 0 --max-instances 1 --concurrency 4 --timeout 300 \
+            --cpu 1 --memory 512Mi \
+            --set-env-vars "MCP_URL=$mcp_url/mcp" \
+            --set-secrets ANTHROPIC_API_KEY=anthropic-agent-key:latest,AGENT_TOKEN=agent-token:latest,MCP_TOKEN=mcp-token:latest \
+            --tag candidate "${traffic[@]}" \
+            --quiet
+
+      # Neither check reaches the model: the deploy spends nothing from the agent's key.
+      - name: Smoke-test the candidate revision of the agent
+        run: |
+          url=$(gcloud run services describe "$AGENT_SERVICE" --format=json \
+            | jq -r '.status.traffic[] | select(.tag == "candidate") | .url')
+          echo "candidate: $url"
+          python3 scripts/smoke_test.py "$url" --agent
+
+      - name: Send all traffic of the agent to the tested revision
+        shell: bash
+        env:
+          SERVING: ${{ steps.agent.outputs.serving }}
+          UNPROVEN: ${{ steps.agent.outputs.unproven }}
+        run: |
+          # "previous" names a revision that passed the check: the rollback target. One that
+          # never did gets no tag, and an older tag would no longer name the one before this.
+          tags=()
+          if [[ "$UNPROVEN" == true ]]; then
+            old=$(gcloud run services describe "$AGENT_SERVICE" --format=json \
+              | jq -r '.status.traffic[]? | select(.tag == "previous") | .tag')
+            [[ -n "$old" ]] && tags=(--remove-tags previous)
+          elif [[ -n "$SERVING" ]]; then
+            tags=(--update-tags "previous=$SERVING")
+          fi
+          gcloud run services update-traffic "$AGENT_SERVICE" --to-tags candidate=100 "${tags[@]}" --quiet
+          url=$(gcloud run services describe "$AGENT_SERVICE" --format='value(status.url)')
+          python3 scripts/smoke_test.py "$url" --agent
+          echo "### Agent live at $url/ask ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+
+      # With a revision that passed before, back to it. Without one (the first deploy, after
+      # a failed creation, or while the service is closed since such a failure) there is
+      # nothing safe to go back to: the service stops being public. The next deploy opens it
+      # for its own check, and closes it again if that fails. "unproven" is written only when
+      # the deploy step learned this; a step that failed before that changes nothing here.
+      - name: Undo a failed deploy of the agent
+        if: >-
+          (failure() || cancelled()) &&
+          (steps.agent.outputs.serving != '' || steps.agent.outputs.unproven == 'true')
+        shell: bash
+        env:
+          SERVING: ${{ steps.agent.outputs.serving }}
+          UNPROVEN: ${{ steps.agent.outputs.unproven }}
+        run: |
+          source scripts/cloud_run.sh
+          if [[ "$UNPROVEN" != true ]]; then
+            gcloud run services update-traffic "$AGENT_SERVICE" \
+              --to-revisions "$SERVING=100" --update-tags "candidate=$SERVING" --quiet
+            echo "### Agent deploy failed: still serving $SERVING" >> "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+          if ! found=$(find_service "$AGENT_SERVICE"); then
+            message="cannot tell whether $AGENT_SERVICE exists; it may still be public"
+            echo "::error::$message"
+            echo "### Agent deploy failed: $message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          [[ -n "$found" ]] || exit 0 # the deploy step failed before creating it
+          # Removing a binding that is not there is an error, so the policy is read first; if
+          # it cannot be read, removing is the safe side.
+          if public=$(is_public "$AGENT_SERVICE") && [[ "$public" != true ]]; then
+            echo "### Agent deploy failed: $AGENT_SERVICE is not public" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gcloud run services remove-iam-policy-binding "$AGENT_SERVICE" \
+            --member=allUsers --role=roles/run.invoker --quiet
+          echo "### Agent deploy failed: $AGENT_SERVICE is no longer public" >> "$GITHUB_STEP_SUMMARY"
