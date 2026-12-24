@@ -324,7 +324,10 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import database, synonym_candidates
 
         with database.connect() as connection:
-            candidates = synonym_candidates.collect_candidates(connection)
+            try:
+                candidates = synonym_candidates.collect_candidates(connection)
+            except ValueError as error:  # read_synonyms refused the dictionary file
+                raise SystemExit(f"error: {error}") from error
         # Printed and not left on disk: the job in the cloud has none that lasts.
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "candidates.csv"

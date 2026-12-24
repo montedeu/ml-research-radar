@@ -732,3 +732,16 @@ def test_cli_prints_frequent_pairs_and_conflicts_apart(database_url, monkeypatch
     assert "nlproc" not in pairs + conflicts
     assert "peft,parameter-efficient fine-tuning,2" in conflicts
     assert "peft,prompt engineering fine tuning,1" in conflicts
+
+
+def test_a_rare_conflict_stays_with_the_frequent_one_it_shares_a_name_with():
+    candidates = Candidates(
+        pairs={},
+        conflicts={
+            "peft": {"parameter-efficient fine-tuning": 9, "prompt engineering": 3},
+            "pft": {"parameter-efficient fine-tuning": 2},
+            "mt": {"machine translation": 1, "multi-task": 1},
+        },
+    )
+
+    assert set(candidates.at_least(10).conflicts) == {"peft", "pft"}
