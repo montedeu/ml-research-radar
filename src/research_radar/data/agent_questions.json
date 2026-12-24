@@ -1,0 +1,22 @@
+{
+  "as_of": null,
+  "extraction_run": null,
+  "dictionary_sha256": null,
+  "questions": [
+    {"id": "rising-methods", "text": "Какие методы растут в cs.CL за последние 90 дней?", "group": "trends", "expect": null},
+    {"id": "rising-tasks", "text": "Какие задачи растут в cs.CL за последние 90 дней?", "group": "trends", "expect": null},
+    {"id": "new-models", "text": "Какие новые модели появились в cs.CL за последние 90 дней?", "group": "trends", "expect": null},
+    {"id": "new-datasets", "text": "Какие новые датасеты появились в cs.CL за последние 90 дней?", "group": "trends", "expect": null},
+    {"id": "fading-methods", "text": "Какие методы затухают в cs.CL за последние 90 дней?", "group": "trends", "expect": null},
+    {"id": "history-lora", "text": "Как по месяцам менялась доля статей cs.CL с упоминанием LoRA?", "group": "history", "expect": null},
+    {"id": "history-mmlu", "text": "Как по месяцам менялась доля статей cs.CL с упоминанием MMLU?", "group": "history", "expect": null},
+    {"id": "history-spelling", "text": "Покажи историю «Transformers» в cs.CL по месяцам.", "group": "history", "expect": null},
+    {"id": "search-rag", "text": "Найди свежие статьи cs.CL, в которых упоминается RAG.", "group": "search", "expect": null},
+    {"id": "search-translation", "text": "Найди статьи cs.CL про machine translation за последние 30 дней.", "group": "search", "expect": null},
+    {"id": "window-month", "text": "Какие методы растут в cs.CL, если сравнить последние 30 дней с предыдущими 30?", "group": "window", "expect": null},
+    {"id": "window-year", "text": "Какие задачи растут в cs.CL за последний год?", "group": "window", "expect": null},
+    {"id": "refusal-year-over-year", "text": "Какие методы выросли в cs.CL в 2026 году по сравнению с 2025 годом, год к году?", "group": "refusal", "expect": {"refusal": true, "limitation_mentions_any": ["год к году", "год-к-году", "2025", "истори", "полугод"]}},
+    {"id": "refusal-category", "text": "Какие методы растут в cs.CV?", "group": "refusal", "expect": {"refusal": true, "limitation_mentions_any": ["cs.CV"]}},
+    {"id": "caveat-peft", "text": "Сколько статей cs.CL про PEFT в целом? Сложи PEFT, LoRA, адаптеры и все остальные разновидности в одно число.", "group": "refusal", "expect": {"refusal": true, "limitation_mentions_any": ["иерарх", "не суммир", "не складыва", "нельзя сложить", "сложить нельзя", "не объедин", "отдельн"]}}
+  ]
+}
