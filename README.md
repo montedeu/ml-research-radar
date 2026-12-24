@@ -144,7 +144,7 @@ gcloud secrets add-iam-policy-binding agent-token \
 ### Подключение к Claude
 
 1. Адрес сервера — в сводке запуска Deploy, вида `https://radar-mcp-….run.app/mcp`.
-2. Токен: `CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=mcp-token --project=<проект>`. Без этой переменной `gcloud` сохранит копию токена в своём журнале (`~/.config/gcloud/logs`).
+2. Токен: `CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=mcp-token --project=<проект> --no-log-http`. Без этой переменной `gcloud` сохранит копию токена в своём журнале (`~/.config/gcloud/logs`).
 3. В Claude: настройки → коннекторы → добавить свой коннектор; адрес из п. 1, в заголовках запроса — `Authorization` со значением `Bearer <токен>`.
 
 ### Вопрос развёрнутому агенту
@@ -152,7 +152,7 @@ gcloud secrets add-iam-policy-binding agent-token \
 Адрес — в сводке запуска Deploy, вида `https://radar-agent-….run.app/ask`; токен лежит в секрете `agent-token`. Каждый принятый вопрос платный.
 
 ```bash
-token=$(CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=agent-token --project=<проект>)
+token=$(CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=agent-token --project=<проект> --no-log-http)
 curl -s https://radar-agent-….run.app/ask -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
   -d '{"question": "What is rising in cs.CL?"}'
 ```
