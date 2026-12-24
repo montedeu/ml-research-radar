@@ -29,7 +29,8 @@ BATCH_PRICES_USD_PER_MTOK = {
 # Haiku 5.5 thinks by default and thinking counts toward max_tokens, so the cap is well
 # above the few hundred tokens of the mentions. The cost estimate assumes every paper
 # uses all of it: a batch is never allowed to cost more than the estimate said.
-EXTRACTION_MAX_OUTPUT_TOKENS = 2048
+# In the pilot of 24 December 2026 the longest of 400 answers took 748 tokens (#6); twice that.
+EXTRACTION_MAX_OUTPUT_TOKENS = 1536
 
 # Models that reason when the request says nothing about it (claude-api skill, Haiku 5.5:
 # adaptive thinking on by default). A run with reasoning sends no thinking parameter, so it

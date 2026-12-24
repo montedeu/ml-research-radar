@@ -20,6 +20,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from research_radar.mentions import PaperMentions
+from research_radar.named_in import is_named_in
 from research_radar.normalize import normal_form
 from research_radar.papers import text_hash
 from research_radar.settings import (
@@ -31,44 +32,46 @@ from research_radar.settings import (
     HISTORY_START,
     REASONING_BY_DEFAULT_MODELS,
 )
+from research_radar.stop_list import stop_list
 
 log = logging.getLogger(__name__)
 
-# The rules of docs/adr/0001 and 0002, in the words the model gets. The list of what to leave
-# out is the agent's addition (#84); the ADRs do not have it. There is no stop-list yet: it is
-# chosen from what this prompt returns (docs/adr/0005, #7).
-EXTRACTION_PROMPT = """\
+# The rules of docs/annotation-rules.md in the words the model gets. Two of them the code checks
+# again when it stores an answer (_store): that the text has the name, and the stop-list. The
+# pilot listed "machine translation", then an example here, for papers that do not name it.
+EXTRACTION_PROMPT = f"""\
 You read the title and abstract of a machine learning paper and list the named entities it \
 mentions. The lists are counted over many papers to see which entities are written about more \
 or less often, so an entity must have a name of its own; a name first used in this paper counts.
 
 Each entity has exactly one type:
-- method: a technique, algorithm, architecture, training or inference procedure with an \
-established name, such as LoRA, reinforcement learning from human feedback, chain-of-thought \
-prompting, Transformer.
-- model: a released model or model family with a release name, such as GPT-4o, Llama 3.1, \
-BERT, Whisper. If it has a release name it is a model, not a method.
-- task: a problem that systems are built for or evaluated on, such as machine translation, \
-question answering, named entity recognition.
-- dataset: a named dataset, corpus or benchmark, such as MMLU, GSM8K, Common Crawl.
+- model: a trained model or model family with a release name, such as GPT-4o, Llama 3.1, \
+BERT, Whisper. A trained model the paper introduces under a name is a model too.
+- method: a technique, algorithm, architecture, training or inference procedure, framework, \
+pipeline or agent system with a name, such as LoRA, beam search, Transformer. If it has a \
+release name and weights of its own, it is a model, not a method.
+- dataset: a named dataset, corpus or benchmark, such as MMLU, GSM8K, Common Crawl. A \
+benchmark is a dataset, not a task.
+- task: a problem that systems are built for or evaluated on, such as coreference resolution \
+or keyphrase extraction.
 
 What counts:
 - List every entity named in the title or the abstract, whatever its role: proposed, used, \
-compared with or rejected. The paper's own new method, model or dataset counts if it is given \
-a name.
-- List only what the text names. Do not add what it implies, and do not add the broader \
-family of a named entity.
-- Leave out descriptions that are not established names ("our framework", "a two-stage \
-pipeline"), evaluation metrics, languages, organisations, software libraries and whole \
-fields of study such as natural language processing.
+compared with or rejected.
+- List only names that stand in the text. The examples in these instructions are not part of \
+it. Do not add what the text implies, and do not add the broader family of a named entity.
+- Leave out descriptions that are not names ("our framework", "a two-stage pipeline"), \
+evaluation metrics, languages, organisations and software libraries.
+- Leave out classes of models that have no release name, fields of study and other general \
+terms. Never list these, in the singular or the plural: {", ".join(stop_list())}.
 
 How to write the spelling:
 - Copy it from the text exactly, keeping its capitals, hyphens and number.
-- Take the established name without qualifiers of language, domain or size: from \
-"low-resource English-Kazakh machine translation" take "machine translation", from \
-"Llama 3.1 8B" take "Llama 3.1". A version is part of the name: "Llama 3.1", not "Llama".
-- If the text uses several spellings of one entity, list each spelling once. When it \
-introduces an abbreviation, as in "retrieval-augmented generation (RAG)", list the \
+- Take the name without qualifiers of language, domain or size: from "low-resource Kazakh \
+keyphrase extraction" take "keyphrase extraction", from "Llama 3.1 8B" take "Llama 3.1". A \
+version is part of the name: "Llama 3.1", not "Llama".
+- If the text uses several spellings of one entity, list each spelling once, with the same \
+type. When it introduces an abbreviation, as in "low-rank adaptation (LoRA)", list the \
 abbreviation with the full form as its expansion, and the full form as an entry of its own. \
 Otherwise leave the expansion empty.
 
@@ -548,7 +551,8 @@ def _due(
 def collect(connection: psycopg.Connection, client: ModelClient, batch_id: int) -> Counter:
     """Stores a finished batch's answers.
 
-    Counts "extracted", "mentions", "pending" (not ended yet), "unsent" (stuck in
+    Counts "extracted", "mentions", "not_in_text" and "stop_listed" (mentions of a usable
+    answer that were not stored, see _store), "pending" (not ended yet), "unsent" (stuck in
     'sending', for a person to sort out), "abandoned" (a stuck batch a person gave up on:
     never fetched), "rejected" (the API refused the batch), "failed"
     (the paper's request got no usable answer, or none at all because it errored, expired
@@ -613,12 +617,19 @@ def _store_batch(
         return Counter(incomplete=len(sent) - len(answered))
     # Shared locks keep an abstract from changing between this check and the commit. They
     # come after the check above, so a batch that is not stored holds nothing of the papers.
-    current = dict(
-        connection.execute(
-            "SELECT arxiv_id, abstract_hash FROM paper WHERE arxiv_id = ANY(%s) FOR SHARE",
-            (list(sent),),
+    # The text is None for a paper stored again since the send: its title may be another one
+    # now, and names cannot be looked for in a title that is gone.
+    current = {
+        arxiv_id: (abstract_hash, text)
+        for arxiv_id, abstract_hash, text in connection.execute(
+            "SELECT p.arxiv_id, p.abstract_hash,"
+            "       CASE WHEN p.updated_at <= b.submitted_at"
+            "            THEN p.title || E'\\n' || p.abstract END"
+            "  FROM paper p, extraction_batch b"
+            " WHERE p.arxiv_id = ANY(%s) AND b.id = %s FOR SHARE OF p",
+            (list(sent), batch_id),
         ).fetchall()
-    )
+    }
     counter: Counter = Counter()
     seen: set[str] = set()
     outcomes: list[tuple[str, int, str]] = []
@@ -636,14 +647,14 @@ def _store_batch(
             # rejects ("errored") count toward giving up; expired and canceled ones say
             # nothing about the paper.
             outcome = result.unanswered or "invalid"
-        elif current.get(result.arxiv_id) != sent[result.arxiv_id]:
+        elif current.get(result.arxiv_id, (None, None))[0] != sent[result.arxiv_id]:
             # The abstract changed after the send; a batch sent for the newer one may be
             # stored already, and this answer must not replace it.
             counter["stale"] += 1
             outcome = "stale"
         else:
             counter["extracted"] += 1
-            counter["mentions"] += _store(connection, run_id, sent[result.arxiv_id], result)
+            counter.update(_store(connection, run_id, *current[result.arxiv_id], result))
             outcome = "extracted"
         outcomes.append((outcome, batch_id, result.arxiv_id))
     with connection.cursor() as cursor:
@@ -663,9 +674,17 @@ def _store_batch(
 
 
 def _store(
-    connection: psycopg.Connection, run_id: int, sent_hash: str, result: ExtractionResult
-) -> int:
-    """Marks the paper done in the run and replaces its mentions; returns how many it stored."""
+    connection: psycopg.Connection,
+    run_id: int,
+    sent_hash: str,
+    text: str | None,
+    result: ExtractionResult,
+) -> Counter:
+    """Marks the paper done in the run and replaces its mentions.
+
+    Counts the "mentions" stored, and what was dropped: "not_in_text" (the model made the
+    spelling up) and "stop_listed".
+    """
     # A paper extracted again in the same run (its abstract changed) keeps its row, and
     # the tokens add up: both batches were billed.
     connection.execute(
@@ -687,9 +706,16 @@ def _store(
     # expansion the first one lacked. A spelling of nothing but punctuation has an empty
     # normal form, which would make every such spelling one entity, so it is not stored.
     rows: dict[tuple[str, str], tuple[str, str | None]] = {}
+    counts: Counter = Counter()
     for mention in result.mentions.mentions:
         form = normal_form(mention.spelling)
         if not form:
+            continue
+        if text is not None and not is_named_in(mention.spelling, text):
+            counts["not_in_text"] += 1
+            continue
+        if form in stop_list():
+            counts["stop_listed"] += 1
             continue
         key = (mention.entity_type, mention.spelling)
         earlier = rows[key][1] if key in rows else None
@@ -705,7 +731,8 @@ def _store(
                 for (entity_type, spelling), (form, expansion) in rows.items()
             ],
         )
-    return len(rows)
+    counts["mentions"] = len(rows)
+    return counts
 
 
 def request_params(request: ExtractionRequest, model: str, config: RequestConfig) -> dict[str, Any]:
