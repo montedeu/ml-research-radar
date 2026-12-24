@@ -25,6 +25,7 @@ from research_radar.citations import (
     Violation,
     bare_id,
     check,
+    ids_in_text,
 )
 from research_radar.settings import (
     AGENT_EFFORT,
@@ -180,6 +181,7 @@ class AgentAnswer(BaseModel):
     limitation: str | None
     as_of: date | None
     periods: list[Period]
+    declined: bool  # no statements; there was nothing to verify
     verified: bool
     verified_first_try: bool
     violations: list[str]
@@ -195,7 +197,7 @@ class _State(TypedDict, total=False):
     reply: Reply  # the latest structured answer
     draft: DraftAnswer | None  # the latest one that parsed
     violations: list[Violation]
-    incomplete: bool  # the gathering was cut off or refused
+    incomplete: bool  # the gathering was cut off, refused or stopped by a limit
     verified_first_try: bool
     fixed: bool
     answer: AgentAnswer
@@ -252,7 +254,7 @@ def _http_client(headers: dict[str, str]) -> httpx2.AsyncClient:
 
 def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list[dict]):
     """The graph of one request; the evidence and the usage are its own."""
-    evidence = Evidence()
+    evidence = Evidence(asked_ids=set(map(bare_id, ids_in_text(question))))
     usage = Usage()
     schemas = {tool["name"]: tool["input_schema"] for tool in tools}
 
@@ -261,7 +263,7 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
         usage.count(turn)
         # The blocks go back exactly as returned: thinking blocks must stay as they were.
         messages = [*state["messages"], {"role": "assistant", "content": turn.content}]
-        incomplete = turn.stop_reason not in _GATHERING_ENDED
+        incomplete = state["incomplete"] or turn.stop_reason not in _GATHERING_ENDED
         return {"turn": turn, "messages": messages, "incomplete": incomplete}
 
     async def run_tools(state: _State) -> _State:
@@ -283,10 +285,15 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
             )
             record = {"tool": block.name, "arguments": arguments, "is_error": is_error}
             records.append({**record, "result": _parsed(text)})
+        records = [*state["records"], *records]
+        rounds = state["rounds"] + 1
+        # A limit cut the gathering short: no further turn, or a call that was not run.
+        cut = rounds >= AGENT_MAX_TOOL_ROUNDS or len(records) > AGENT_MAX_TOOL_CALLS
         return {
             "messages": [*state["messages"], {"role": "user", "content": results}],
-            "records": [*state["records"], *records],
-            "rounds": state["rounds"] + 1,
+            "records": records,
+            "rounds": rounds,
+            "incomplete": state["incomplete"] or cut,
         }
 
     async def call(name: str, arguments: dict) -> tuple[str, bool]:
@@ -504,8 +511,9 @@ def _final(
         periods=[
             period for period in (draft.periods if draft else []) if evidence.has_window(period)
         ],
-        verified=not violations,
-        verified_first_try=verified_first_try,
+        declined=not statements,
+        verified=bool(statements) and not violations,
+        verified_first_try=bool(statements) and verified_first_try,
         violations=[violation.message for violation in violations],
         notes=evidence.notes,
         usage=usage,

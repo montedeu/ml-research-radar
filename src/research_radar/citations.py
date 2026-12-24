@@ -41,9 +41,13 @@ class Violation(BaseModel):
 
 @dataclass
 class Evidence:
-    """What the tools answered during one request, and nothing else."""
+    """What the tools answered during one request, and the ids its question wrote."""
 
-    arxiv_ids: set[str] = field(default_factory=set)
+    arxiv_ids: set[str] = field(default_factory=set)  # returned by the tools
+    # A refusal may name a paper that was asked about; no statement may cite it for that.
+    asked_ids: set[str] = field(default_factory=set)
+    # Whether any rising_entities answer had something to compare.
+    has_entities: bool = False
     dates: set[date] = field(default_factory=set)
     # (last, previous) of each rising_entities answer: only the two of one call were compared.
     window_pairs: set[tuple[tuple[date, date], tuple[date, date]]] = field(default_factory=set)
@@ -55,6 +59,8 @@ class Evidence:
         if header := result.get("header"):
             self.dates.add(date.fromisoformat(header["as_of"]))
             self.notes += [note for note in header["notes"] if note not in self.notes]
+        if tool == "rising_entities" and result.get("entities"):
+            self.has_entities = True
         # None when the tool refused before computing the windows.
         if tool == "rising_entities" and (windows := result.get("windows")):
             pair = [Period.model_validate(windows[name]) for name in ("last", "previous")]
@@ -79,17 +85,50 @@ def _arxiv_ids(value) -> set[str]:
     return set()
 
 
-def bare_id(arxiv_id: str) -> str:
-    """Without the version: 2511.00001v2 is the paper 2511.00001."""
-    return re.sub(r"v\d+$", "", arxiv_id.strip())
-
-
-# An arXiv id written in prose: 2511.00001, with or without a version, and the old
-# archive/0101001. A year and month before the dot, so that other numbers do not look like one.
-_ID_IN_TEXT = re.compile(
-    r"(?<![\d.])\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}(?:v\d+)?(?!\d)"
-    r"|\b[a-z]+(?:-[a-z]+)?(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?(?!\d)"
+# What may be written before an id and is not part of it: "arXiv:", the address of the
+# abstract page, and the arXiv DOI with or without its resolver.
+_ID_PREFIX = re.compile(
+    r"^(?:(?:https?://)?(?:dx\.)?doi\.org/)?10\.48550/arxiv\."
+    r"|^(?:https?://)?(?:www\.)?arxiv\.org/abs/"
+    r"|^arxiv:\s*",
+    re.IGNORECASE,
 )
+
+
+def bare_id(arxiv_id: str) -> str:
+    """Without a prefix and the version: arXiv:2511.00001v2 is the paper 2511.00001."""
+    return re.sub(r"v\d+$", "", _ID_PREFIX.sub("", arxiv_id.strip()))
+
+
+# The archives of the old form of an id, the closed ones included
+# (https://arxiv.org/category_taxonomy, https://info.arxiv.org/help/arxiv_identifier.html).
+_ARCHIVES = (  # noqa: SIM905
+    "acc-phys adap-org alg-geom ao-sci astro-ph atom-ph bayes-an chao-dyn chem-ph cmp-lg"
+    " comp-gas cond-mat cs dg-ga econ eess funct-an gr-qc hep-ex hep-lat hep-ph hep-th math"
+    " math-ph mtrl-th nlin nucl-ex nucl-th patt-sol physics plasm-ph q-alg q-bio q-fin"
+    " quant-ph solv-int stat supr-con"
+).split()
+# An id written in prose. The new form starts with a year and a month; a dot may precede it
+# (the DOI, or a sentence without a space) but not the digits of a longer number. The old
+# form is archive/0101001.
+_NEW_ID = re.compile(r"(?<!\d)(?<!\d\.)\d{2}(?:0[1-9]|1[0-2])\.(\d{4,5})(?:v\d+)?(?!\d)")
+_OLD_ID = re.compile(
+    rf"(?<![A-Za-z-])(?:{'|'.join(_ARCHIVES)})(?:\.[A-Z]{{2}})?/\d{{7}}(?:v\d+)?(?!\d)"
+)
+# How far from an id of four digits after the dot the word arXiv still marks it as one.
+_NEAR = 20
+
+
+def ids_in_text(text: str) -> list[str]:
+    """The arXiv ids written in prose, as written."""
+    found = []
+    for match in _NEW_ID.finditer(text):
+        # Four digits after the dot were in use before 2015 and no paper of the database is
+        # that old: without the word arXiv beside it, such a number is just a number.
+        around = text[max(0, match.start() - _NEAR) : match.end() + _NEAR]
+        if len(match[1]) == 5 or "arxiv" in around.lower():
+            found.append(match[0])
+    return found + _OLD_ID.findall(text)
 
 
 def _unknown_ids(ids: list[str], evidence: Evidence) -> list[str]:
@@ -117,7 +156,7 @@ def check(draft: DraftAnswer, evidence: Evidence) -> list[Violation]:
             violations.append(
                 Violation(rule="no_citation", statement=number, message=f"{name} has no citation.")
             )
-        written = statement.arxiv_ids + _ID_IN_TEXT.findall(statement.text)
+        written = statement.arxiv_ids + ids_in_text(statement.text)
         if unknown := _unknown_ids(written, evidence):
             violations.append(_unknown_citation(name, unknown, number))
     return (
@@ -129,7 +168,8 @@ def check(draft: DraftAnswer, evidence: Evidence) -> list[Violation]:
 
 
 def _check_limitation(draft: DraftAnswer, evidence: Evidence) -> list[Violation]:
-    unknown = _unknown_ids(_ID_IN_TEXT.findall(draft.limitation or ""), evidence)
+    written = ids_in_text(draft.limitation or "")
+    unknown = [i for i in _unknown_ids(written, evidence) if bare_id(i) not in evidence.asked_ids]
     return [_unknown_citation("The limitation", unknown)] if unknown else []
 
 
@@ -159,6 +199,8 @@ def _check_periods(draft: DraftAnswer, evidence: Evidence, *, required: bool) ->
         ]
     named = {(period.date_from, period.date_to) for period in draft.periods}
     pairs = evidence.window_pairs
+    # Windows without a single entity were not compared in the answer: nothing to name.
+    required = required and evidence.has_entities
     if required and pairs and not any(named.issuperset(pair) for pair in pairs):
         message = "The compared periods are not named: both windows of one rising_entities answer."
         return [Violation(rule="period", message=message)]
