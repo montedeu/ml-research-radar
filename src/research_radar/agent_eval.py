@@ -20,7 +20,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from research_radar.agent import NO_ANSWER, AgentAnswer
+from research_radar.agent import LIMITATION_REMOVED, NO_ANSWER, AgentAnswer
 from research_radar.citations import Period, bare_id
 from research_radar.normalize import normal_form
 from research_radar.settings import (
@@ -122,8 +122,9 @@ def grade(answer: AgentAnswer, expect: Expect) -> list[str]:
     """Why the answer fails; empty when it passes."""
     violations = " ".join(answer.violations)
     limitation = answer.limitation or ""
-    # The agent's own words for an answer it failed to write: no statements, and no refusal.
-    if limitation.startswith(NO_ANSWER):
+    # The agent's own words in place of an answer it failed to write, or of a limitation
+    # that cited an invented paper: without statements that is no refusal.
+    if not answer.statements and limitation.startswith((NO_ANSWER, LIMITATION_REMOVED)):
         return [f"the agent produced no answer: {violations}".rstrip(": ")]
     words = expect.limitation_mentions_any or []
     fitting = any(word.casefold() in limitation.casefold() for word in words)

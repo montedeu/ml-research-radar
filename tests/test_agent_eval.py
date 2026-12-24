@@ -15,7 +15,14 @@ import pytest
 from test_rising_entities import AS_OF, Corpus
 
 from research_radar import agent_eval, cli, mcp_server
-from research_radar.agent import NO_ANSWER, AgentAnswer, Citation, Statement, Usage
+from research_radar.agent import (
+    LIMITATION_REMOVED,
+    NO_ANSWER,
+    AgentAnswer,
+    Citation,
+    Statement,
+    Usage,
+)
 from research_radar.citations import Period
 
 LAST = {"date_from": "2026-10-22", "date_to": "2026-10-31"}
@@ -212,8 +219,9 @@ def test_declined_answer_fails_a_question_that_expects_no_refusal(expect):
     ]
 
 
-def test_answer_that_could_not_be_written_is_not_a_refusal():
-    given = answer(limitation=NO_ANSWER, violations=["The answer did not match the schema."])
+@pytest.mark.parametrize("own_words", [NO_ANSWER, LIMITATION_REMOVED])
+def test_answer_that_could_not_be_written_is_not_a_refusal(own_words):
+    given = answer(limitation=own_words, violations=["The answer did not match the schema."])
 
     assert grade(given, refusal=True) == [
         "the agent produced no answer: The answer did not match the schema."
@@ -269,7 +277,7 @@ def test_summary_counts_the_first_try_over_answers_with_statements(tmp_path, cap
 
     printed = capsys.readouterr().out
     assert "passed the citation check at the first try: 1 of 2 (50%)" in printed
-    assert "3000 input and 300 output tokens, $0.0005" in printed
+    assert "3000 input and 300 output tokens, $0.0004" in printed
     assert "1 request without an answer: its cost is unknown" in printed
 
 
@@ -394,7 +402,7 @@ def test_run_and_dictionary_are_read_from_the_mcp_server(database_url, monkeypat
     monkeypatch.setenv("DATABASE_URL", database_url)
     with psycopg.connect(database_url, autocommit=True) as connection:
         corpus = Corpus(connection)
-        corpus.paper(AS_OF, arxiv_id="2610.00001")
+        corpus.paper(AS_OF)
 
     async def read():
         mcp = mcp_server.application("m")
