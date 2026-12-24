@@ -8,6 +8,7 @@ from random import Random
 
 import psycopg
 
+from research_radar import cli
 from research_radar.normalize import normal_form
 from research_radar.synonym_candidates import (
     Candidates,
@@ -716,3 +717,18 @@ def test_candidate_rows_from_any_corpus_load_over_the_dictionary(database_url, t
     assert candidates.pairs
     for key, (expansion, _) in candidates.pairs.items():
         assert merged[key] == merged[normal_form(expansion)]
+
+
+def test_cli_prints_frequent_pairs_and_conflicts_apart(database_url, monkeypatch, capsys):
+    with psycopg.connect(database_url) as connection:
+        insert_papers(connection, [LORA_FULL] * 3 + [NLPROC] + [PEFT_EFFICIENT] * 2 + [PEFT_PROMPT])
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    cli.main(["synonym-candidates", "--min-papers", "3"])
+
+    pairs, conflicts = capsys.readouterr().out.split("conflicts\n")
+    assert "lora,Low-Rank Adaptation,3" in pairs
+    assert "low rank adaptation,Low-Rank Adaptation,3" in pairs
+    assert "nlproc" not in pairs + conflicts
+    assert "peft,parameter-efficient fine-tuning,2" in conflicts
+    assert "peft,prompt engineering fine tuning,1" in conflicts

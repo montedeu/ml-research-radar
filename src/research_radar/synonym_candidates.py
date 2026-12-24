@@ -48,6 +48,18 @@ class Candidates:
     # abbreviation to look at by hand -> {expansion or dictionary name: number of papers}
     conflicts: dict[str, dict[str, int]]
 
+    def at_least(self, papers: int) -> "Candidates":
+        """Without the pairs of fewer papers, and the conflicts whose readings together have
+        fewer. A conflict keeps its rare readings: they are what makes it one."""
+        return Candidates(
+            pairs={key: pair for key, pair in self.pairs.items() if pair[1] >= papers},
+            conflicts={
+                key: readings
+                for key, readings in self.conflicts.items()
+                if sum(readings.values()) >= papers
+            },
+        )
+
 
 def find_pairs(abstract: str) -> list[Pair]:
     """Pairs written as "Long Form (ABBR)" or "ABBR (Long Form)", each once, in text order."""
