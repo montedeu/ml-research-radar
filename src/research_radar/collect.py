@@ -10,7 +10,7 @@ from functools import partial
 
 import psycopg
 
-from research_radar import migrate, papers
+from research_radar import coverage, migrate, papers
 from research_radar.arxiv_api import ArxivClient, Paper
 from research_radar.database import connect, database_url, direct_url, require_direct
 from research_radar.job_log import RunSkipped, record_run
@@ -180,6 +180,20 @@ def run(
     url: str | None = None, client: ArxivClient | None = None, max_papers: int | None = None
 ) -> None:
     _run("collect", partial(collect_updates, max_papers=max_papers), url, client)
+
+
+def run_coverage(
+    first: date, last: date, url: str | None = None, client: ArxivClient | None = None
+) -> int:
+    """Prints which papers of the days first..last the database lacks (coverage.report).
+    Not in the run log: it collects nothing. Returns the number of missing papers."""
+    client = client or ArxivClient()
+    with connect(direct_url(url or database_url())) as connection:
+        if not _take_collection_lock(connection):
+            raise RunSkipped("another collection job is running")
+        connection.commit()
+        client.on_wait = partial(_keep_session, connection)
+        return sum(coverage.report(connection, client, c, first, last) for c in CATEGORIES)
 
 
 def run_backfill(url: str | None = None, client: ArxivClient | None = None) -> None:

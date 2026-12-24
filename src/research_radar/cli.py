@@ -13,6 +13,7 @@ COMMANDS = {
     "collect": "store the papers arXiv published or revised since the last run",
     "daily": "collect, then collect the sent batches and send the new papers to extraction",
     "extract": "the extraction step of the daily job alone: no request to arXiv",
+    "coverage": "compare the stored papers of past days with arXiv's answer; stores nothing",
     "backfill": "store the history of every slice, resuming where it stopped",
     "check-jobs": "fail unless a collection job could start (no request to arXiv)",
     "frequencies": "write the shares of the top entities of an extraction run to a Markdown file",
@@ -87,6 +88,10 @@ def main(argv: list[str] | None = None) -> None:
         "--max-papers",
         type=_positive,
         help="the limit on papers read in this run; raise it after the job was down for long",
+    )
+    parsers["coverage"].add_argument("--from", dest="first", type=date.fromisoformat, required=True)
+    parsers["coverage"].add_argument(
+        "--through", type=date.fromisoformat, required=True, help="the last day (UTC), included"
     )
     parsers["daily"].add_argument(
         "--max-papers",
@@ -233,6 +238,12 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import collect
 
         collect.check()
+    elif args.command == "coverage":
+        from research_radar import collect
+
+        if args.first > args.through:
+            parsers["coverage"].error("--from is after --through")
+        collect.run_coverage(args.first, args.through)
     elif args.command == "backfill":
         from research_radar import collect
 
