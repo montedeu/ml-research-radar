@@ -51,6 +51,10 @@ def test_filled_file_becomes_the_gold_set_that_measure_reads(tmp_path):
             r"expected '=== arXiv id \(number/total\)'",
         ),
         ("# nothing\n", "no papers in the file"),
+        (filled(model="LoRA, BERT"), "'LoRA, BERT' looks like several names"),
+        (filled(method="LoRA (low-rank adaptation)"), "looks like several names"),
+        (filled().replace("\ndataset:", "", 1), "2511.00001: no line for dataset"),
+        (filled(method="GSM8K 7B", model="GSM8K 7B"), "'GSM8K 7B' has two types"),
         (filled(method="QLoRA"), "'QLoRA' is not in the title or the abstract"),
         (filled(method="LoRA", model="LoRA"), "'LoRA' has two types"),
         (filled() + "\nmetric: accuracy\n", "expected one of method, model, task, dataset, done"),
@@ -68,6 +72,20 @@ def test_filled_file_becomes_the_gold_set_that_measure_reads(tmp_path):
 def test_a_mistake_in_the_file_is_named(text, problem):
     with pytest.raises(ValueError, match=problem):
         gold.parse(text)
+
+
+def test_quoted_name_may_have_a_comma_and_a_repeated_name_is_one_mention():
+    paper = ExtractionRequest("2511.00003", "Plan, Act", "We plan, act and use LoRA.")
+    text = gold.render([paper], "").replace("done:", "done: yes")
+
+    (labelled,) = gold.parse(text.replace("\nmethod:", '\nmethod: "Plan, Act"; LoRA; LoRA'))
+
+    assert [m.spelling for m in labelled.mentions] == ["Plan, Act", "LoRA"]
+
+
+def test_unfinished_paper_is_checked_too():
+    with pytest.raises(ValueError, match="(?s)not marked done.*'QLoRA' is not in"):
+        gold.parse(filled(method="QLoRA").replace("done: yes", "done:"))
 
 
 def test_every_problem_is_listed_at_once():
@@ -118,6 +136,9 @@ def test_sample_takes_the_same_number_a_month_and_no_pilot_paper(database_url):
             )
         with pytest.raises(ValueError, match="fewer than 5 papers in 2025-11, 2025-12, 2026-01"):
             gold.pick(connection, seed="s", per_month=5, through=date(2026, 1, 31), pilot_runs=[1])
+        connection.execute("DELETE FROM paper_category WHERE arxiv_id LIKE '2512%'")
+        with pytest.raises(ValueError, match="fewer than 1 papers in 2025-12"):
+            gold.pick(connection, seed="s", per_month=1, through=date(2026, 1, 31), pilot_runs=[1])
         with pytest.raises(ValueError, match="no papers up to 2025-10-31"):
             gold.pick(connection, seed="s", per_month=1, through=date(2025, 10, 31), pilot_runs=[1])
 

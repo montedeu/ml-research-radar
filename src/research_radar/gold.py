@@ -12,7 +12,7 @@ from datetime import date
 
 import psycopg
 
-from research_radar import extraction
+from research_radar import extraction, settings
 from research_radar.extraction import ExtractionRequest
 from research_radar.named_in import is_named_in, without_size
 from research_radar.normalize import normal_form
@@ -23,8 +23,9 @@ TYPES = ("method", "model", "task", "dataset")
 # "=== <arXiv id> (<number of the paper>/<papers in the file>)"
 _BLOCK = re.compile(r"=== (\S+) \((\d+)/(\d+)\)\s*")
 
-# As samples.py picks: by a hash of the seed and the id, so that the choice can be repeated
-# and a paper collected later does not reshuffle it.
+# As samples.py picks: by a hash of the seed and the id. The choice can be repeated while the
+# collected papers are the same; one collected later may take a place, so the record of the
+# gold set is the file itself.
 _PICK = (
     """
     SELECT arxiv_id, month FROM (
@@ -50,6 +51,7 @@ HEAD = """\
 # Эталон: разметка вслепую (#9). Правила — docs/annotation-rules.md.
 # Под каждой аннотацией впишите сущности так, как они написаны в тексте, через точку с запятой:
 #     method: LoRA; low-rank adaptation
+# Имя, в котором есть запятая или скобки, возьмите в кавычки: "Plan, Act"
 # Нет сущностей какого-то типа — оставьте строку пустой. Статья размечена — впишите: done: yes
 # Проверка файла: uv run radar gold-build --labels этот-файл --out gold.jsonl
 """
@@ -87,7 +89,13 @@ def pick(
     ).fetchall()
     if not rows:
         raise ValueError(f"no papers up to {through}")
-    if short := [m for m, n in Counter(month for _, month in rows).items() if n < per_month]:
+    found = Counter(month for _, month in rows)
+    first = settings.HISTORY_START
+    months = [
+        f"{n // 12}-{n % 12 + 1:02d}"
+        for n in range(first.year * 12 + first.month - 1, through.year * 12 + through.month)
+    ]
+    if short := [month for month in months if found[month] < per_month]:
         raise ValueError(f"fewer than {per_month} papers in {', '.join(short)}")
     return extraction.requests_for(connection, [arxiv_id for arxiv_id, _ in rows])
 
@@ -118,12 +126,24 @@ def parse(text: str) -> list[GoldPaper]:
         name = block["id"]
         if block.get("done", "").casefold() not in ("yes", "да"):
             problems.append(f"{name}: not marked done")
-            return
+        lost = [field for field in ("Title", "Abstract", *TYPES) if field not in block]
+        if lost:
+            problems.append(f"{name}: no line for {', '.join(lost)}; leave an empty one instead")
         source = f"{block.get('Title', '')}\n{block.get('Abstract', '')}"
         mentions = []
         types: dict[str, str] = {}
         for entity_type in TYPES:
-            for spelling in filter(None, map(str.strip, block.get(entity_type, "").split(";"))):
+            # dict.fromkeys: a name written twice is one mention.
+            for written in dict.fromkeys(map(str.strip, block.get(entity_type, "").split(";"))):
+                if not written:
+                    continue
+                spelling = written.strip('"')
+                if spelling == written and re.search(r"[,()]", written):
+                    problems.append(
+                        f"{name}: {written!r} looks like several names: separate them with ';',"
+                        ' or put a name that has a comma or brackets in it in "quotes"'
+                    )
+                    continue
                 # The size goes first, as when mentions are stored and measured.
                 form = normal_form(without_size(spelling) if entity_type == "model" else spelling)
                 if not form:
@@ -133,7 +153,11 @@ def parse(text: str) -> list[GoldPaper]:
                     problems.append(f"{name}: {spelling!r} is not in the title or the abstract")
                 if form in stop_list():
                     problems.append(f"{name}: {spelling!r} is on the stop-list")
-                if types.setdefault(form, entity_type) != entity_type:
+                # By the name without the size, whatever the type: "Llama 3 8B" is "Llama 3".
+                if (
+                    types.setdefault(normal_form(without_size(spelling)), entity_type)
+                    != entity_type
+                ):
                     problems.append(f"{name}: {spelling!r} has two types")
                 mentions.append({"entity_type": entity_type, "spelling": spelling})
         papers.append(GoldPaper.model_validate({"arxiv_id": name, "mentions": mentions}))
