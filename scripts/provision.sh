@@ -194,8 +194,9 @@ finish() {
 # ──────────────────────────────────────────────────────────────────────────
 # STAGES: author this section. One stage() per step the human takes.
 # Replace the example below. Set TOTAL_STAGES to match the stages you write.
-# Keep every stage inside run_wizard and the last line as is: bash then parses
-# the whole file before the first prompt, so an edit mid-run can't break it.
+# Keep every stage inside run_wizard or in a function it calls (store_anthropic_keys), and
+# the last line as is: bash then parses the whole file before the first prompt, so an edit
+# mid-run can't break it, and tests can source the file without starting the wizard.
 # ──────────────────────────────────────────────────────────────────────────
 
 
@@ -247,20 +248,37 @@ ask_default() {
   [[ -n "${!key}" ]] || printf -v "$key" '%s' "$default"
 }
 
+# enabled_versions NAME prints the numbers of the enabled versions of the secret NAME, newest
+# first, nothing when there is none or no such secret, and fails when the list can't be read.
+# Only stdout counts as the list: gcloud reports an empty one on stderr.
+enabled_versions() {
+  local list
+  if list=$(gcloud secrets versions list "$1" --project="$GCP_PROJECT_ID" \
+              --filter=state=ENABLED --sort-by=~createTime --format='value(name)' 2>/dev/null); then
+    printf '%s' "$list"
+    return
+  fi
+  [[ "$(gcloud secrets describe "$1" --project="$GCP_PROJECT_ID" 2>&1)" == *NOT_FOUND* ]]
+}
+
 # store_secret NAME VALUE adds VALUE as a new version of the Secret Manager secret NAME
 # and disables the versions it replaces: the free allowance counts active versions.
 # From stdin, so the value is never on a command line or on disk. Not through run():
 # its retry prompt would read from the pipe, and a retry would get an empty stdin.
+# gcloud is told not to log: with core/log_http on it writes the request's body, which holds
+# the value, to the terminal and to a file under its config directory.
 store_secret() {
-  local name="$1" value="$2" old
+  local name="$1" value="$2" old version
   if ! gcloud secrets describe "$name" --project="$GCP_PROJECT_ID" >/dev/null 2>&1; then
     run gcloud secrets create "$name" --project="$GCP_PROJECT_ID" --replication-policy=automatic
   fi
-  old=$(gcloud secrets versions list "$name" --project="$GCP_PROJECT_ID" \
-          --filter=state=ENABLED --format='value(name)' 2>/dev/null || true)
+  if ! old=$(enabled_versions "$name"); then
+    warn "Could not list the versions of $name: the old ones stay enabled."
+    SKIPPED+=("disable the old versions of the secret $name (the free allowance counts enabled ones)")
+  fi
   printf '  %s$ gcloud secrets versions add %s --data-file=-%s\n' "$DIM" "$name" "$RESET"
-  until printf '%s' "$value" | gcloud secrets versions add "$name" \
-          --project="$GCP_PROJECT_ID" --data-file=- --format=none; do
+  until printf '%s' "$value" | CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions add "$name" \
+          --project="$GCP_PROJECT_ID" --data-file=- --format=none --no-log-http; do
     warn "That command failed (see the output above)."
     confirm "Retry it?" || { warn "Stopping. Fix the problem and re-run."; exit 1; }
   done
@@ -270,10 +288,15 @@ store_secret() {
   printf '  %s✓ stored%s %s in Secret Manager\n' "$GREEN" "$RESET" "$name"
 }
 
-# has_secret NAME: the secret exists and has an enabled version.
+# has_secret NAME: the secret exists and has an enabled version. A list that can't be read is
+# not "no key": it offers a retry, and declining stops the wizard.
 has_secret() {
-  [[ -n "$(gcloud secrets versions list "$1" --project="$GCP_PROJECT_ID" \
-             --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null)" ]]
+  local versions
+  until versions=$(enabled_versions "$1"); do
+    warn "Could not list the versions of the secret $1."
+    confirm "Retry it?" || { warn "Stopping. Fix the problem and re-run."; exit 1; }
+  done
+  [[ -n "$versions" ]]
 }
 
 # secret_sha NAME prints the sha256 of the last enabled version of the secret NAME, nothing
@@ -282,17 +305,12 @@ has_secret() {
 # directory. Line ends are dropped: a key added by hand with echo carries one.
 secret_sha() {
   local name="$1" sha version
-  # has_secret would not do here: it reads a failed listing as "no key". Only stdout counts
-  # as the list: gcloud reports an empty one on stderr.
-  if ! version=$(gcloud secrets versions list "$name" --project="$GCP_PROJECT_ID" \
-                   --filter=state=ENABLED --sort-by=~createTime --limit=1 --format='value(name)' 2>/dev/null); then
-    [[ "$(gcloud secrets describe "$name" --project="$GCP_PROJECT_ID" 2>&1)" == *NOT_FOUND* ]]
-    return
-  fi
+  version=$(enabled_versions "$name") || return 1
   [[ -n "$version" ]] || return 0
+  version=${version%%$'\n'*}
   # By number, not "latest": that one may be disabled while an older version is enabled.
   sha=$(CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access "$version" \
-          --secret="$name" --project="$GCP_PROJECT_ID" 2>/dev/null |
+          --secret="$name" --project="$GCP_PROJECT_ID" --no-log-http 2>/dev/null |
           tr -d '\r\n' | sha256sum | cut -d' ' -f1) || return 1
   printf '%s\n' "$sha"
 }
@@ -302,6 +320,8 @@ secret_sha() {
 # separate spend ceilings would not hold.
 store_anthropic_keys() {
   local ANTHROPIC_SECRET ANTHROPIC_KEY="" KEY_SHA="" ANSWER CODE MESSAGE SKIP_KEY REPLACING CHECK_MODEL
+  # A key exported in the shell would make this one inherited by every command run below.
+  export -n ANTHROPIC_KEY
   # Hashes only: the extraction key stored in this run, and the key the new one must differ from.
   local FIRST_KEY_SHA="" OTHER_SECRET OTHER_SHA OTHER_READ STORED=0
   # The key is checked with the model the job uses (and the agent, both Haiku per CLAUDE.md).
@@ -354,6 +374,7 @@ store_anthropic_keys() {
           else
             warn "That is the agent key again: extraction needs a key of its own; try again."
           fi
+          note "If the two secrets hold each other's keys, create a new key for one of them first."
           continue
         fi
         # Counting tokens is free and goes through the Messages path with the job's own model,
