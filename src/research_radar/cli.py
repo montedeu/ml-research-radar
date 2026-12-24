@@ -3,6 +3,7 @@
 import argparse
 import logging
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from research_radar.frequencies import DEFAULT_CATEGORY, DEFAULT_EXAMPLES, DEFAULT_LIMIT
@@ -33,6 +34,13 @@ def _positive(text: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return number
+
+
+def _usd(text: str) -> Decimal:
+    try:
+        return Decimal(text)
+    except InvalidOperation as error:
+        raise argparse.ArgumentTypeError("must be a number of dollars") from error
 
 
 def _count(text: str) -> int:
@@ -168,7 +176,12 @@ def main(argv: list[str] | None = None) -> None:
         "--only", nargs="+", metavar="ID", help="ask these questions of the set only"
     )
     agent_eval.add_argument(
-        "--repeats", type=_positive, default=3, help="times each question is asked"
+        "--repeats", type=_positive, default=3, help="times each question is asked, up to 5"
+    )
+    agent_eval.add_argument(
+        "--max-usd",
+        type=_usd,
+        help="stop before the run's spend could pass this (default 4.50, at most 5)",
     )
     agent_eval.add_argument(
         "--confirm", action="store_true", help="ask; without it only the plan and price are shown"
@@ -358,7 +371,11 @@ def main(argv: list[str] | None = None) -> None:
 
         try:
             passed = agent_eval.run(
-                args.url, only=args.only, repeats=args.repeats, confirm=args.confirm
+                args.url,
+                only=args.only,
+                repeats=args.repeats,
+                max_usd=args.max_usd if args.max_usd is not None else agent_eval.DEFAULT_MAX_USD,
+                confirm=args.confirm,
             )
         except agent_eval.EvalError as error:
             raise SystemExit(f"error: {error}") from error

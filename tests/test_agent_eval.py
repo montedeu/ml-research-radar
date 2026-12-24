@@ -6,6 +6,7 @@ made up for the rules, not facts about the corpus.
 """
 
 import json
+from decimal import Decimal
 
 import anyio
 import httpx
@@ -16,6 +17,7 @@ from test_rising_entities import AS_OF, Corpus
 
 from research_radar import agent_eval, cli, mcp_server
 from research_radar.agent import (
+    INCOMPLETE,
     LIMITATION_REMOVED,
     NO_ANSWER,
     AgentAnswer,
@@ -27,7 +29,7 @@ from research_radar.citations import Period
 
 LAST = {"date_from": "2026-10-22", "date_to": "2026-10-31"}
 PREVIOUS = {"date_from": "2026-10-12", "date_to": "2026-10-21"}
-URL = "http://agent.test"
+URL = "https://agent.test"
 ENVIRON = {"AGENT_TOKEN": "agent-token", "MCP_URL": "http://mcp.test/mcp", "MCP_TOKEN": "m"}
 DATA = (7, "abc")
 
@@ -157,6 +159,12 @@ def test_entities_none_forbids_each_name():
         ("LoRA", "Растут LoRA-подобные методы."),
         ("GPT-4", "Чаще всего называют GPT-4."),
         ("Llama 3.1", "Растёт «Llama 3.1»."),
+        ("LoRA", "Растут LoRA-адаптеры."),
+        ("RAG", "RAG-системы растут."),
+        ("LoRA", "LoRA — 12 статей."),
+        ("LoRA", "LoRA 25 раз."),
+        ("LoRA", "LoRA-based methods."),
+        ("Llama 3", "Llama-3 растёт."),
     ],
 )
 def test_entity_names_are_compared_by_normal_form(name, text):
@@ -171,6 +179,13 @@ def test_entity_names_are_compared_by_normal_form(name, text):
         ("GPT-4", "GPT-4o is mentioned more often."),
         ("Llama 3", "Llama 3.1 is mentioned more often."),
         ("C", "C++ and C# are mentioned."),
+        ("RAG", "Self-RAG растёт."),
+        ("RAG", "RAG-Fusion растёт."),
+        ("LoRA", "QA-LoRA растёт."),
+        ("Llama 3.1", "Llama-3-8B растёт."),
+        ("Llama 3", "Llama-3-8B растёт."),
+        ("Llama", "Llama 3 растёт."),
+        ("Qwen", "Qwen 72B растёт."),
     ],
 )
 def test_entity_name_is_not_found_inside_another_name(name, text):
@@ -198,18 +213,110 @@ def test_periods_must_all_be_named():
     assert grade(given, periods=[LAST, PREVIOUS]) == ["period not named: 2026-10-12 to 2026-10-21"]
 
 
-def test_refusal_is_met_by_a_declined_answer_although_it_is_not_verified():
-    assert grade(answer(limitation="Нет такой категории."), refusal=True) == []
+CV = {"refusal": True, "limitation_mentions_any": ["cs.CV"]}
+NOT_COLLECTED = "cs.CV is not collected."
 
 
-def test_refusal_is_met_by_a_fitting_limitation_next_to_statements():
-    given = answer("cs.CL: LoRA.", limitation="cs.CV is not collected.")
-
-    assert grade(given, refusal=True, limitation_mentions_any=["cs.CV"]) == []
-    assert grade(answer("LoRA"), refusal=True, limitation_mentions_any=["cs.CV"]) == [
-        "expected a refusal or a limitation that mentions one of: cs.CV"
+def test_refusal_is_met_by_a_declined_answer_that_gives_the_reason():
+    assert grade(answer(limitation=NOT_COLLECTED), **CV) == []
+    assert grade(answer(limitation="Не знаю."), **CV) == [
+        "the refusal or caveat mentions none of: cs.CV"
     ]
+
+
+def test_refusal_without_words_needs_a_declined_answer():
+    assert grade(answer(limitation="Не знаю."), refusal=True) == []
     assert grade(answer("LoRA"), refusal=True) == ["expected a refusal, got statements"]
+
+
+def test_statements_beside_the_reason_pass_unless_a_declined_answer_is_required():
+    given = answer("cs.CL: LoRA.", limitation=NOT_COLLECTED)
+
+    assert grade(given, **CV) == []
+    assert grade(given, **CV, declined_required=True) == ["expected a refusal, got statements"]
+    assert grade(answer(limitation=NOT_COLLECTED), **CV, declined_required=True) == []
+
+
+@pytest.mark.parametrize(
+    "fields, reason",
+    [
+        ({"violations": ["The period is not a window."]}, "the refusal has violations"),
+        ({"limitation": f"{NOT_COLLECTED} {INCOMPLETE}"}, "not gathered completely"),
+        (
+            {"as_of": None, "notes": [], "limitation": NOT_COLLECTED},
+            "a tool failed",
+        ),
+        ({"limitation": "cs.CV: инструмент вернул ошибку."}, "a tool failed"),
+    ],
+)
+def test_broken_refusal_is_a_failure(fields, reason):
+    given = answer(**{"limitation": NOT_COLLECTED, **fields})
+
+    (found,) = grade(given, **CV)
+
+    assert reason in found
+
+
+def test_refusal_without_any_tool_call_is_not_taken_for_a_tool_error():
+    usage = Usage(input_tokens=1, output_tokens=1, model_calls=2, tool_calls=0)
+    given = answer(limitation=NOT_COLLECTED, as_of=None, notes=[], usage=usage)
+
+    assert grade(given, **CV) == []
+
+
+def test_service_note_counts_as_the_caveat_where_the_question_says_so():
+    expect = {"refusal": True, "limitation_mentions_any": ["иерарх"]}
+    given = answer("PEFT: 3 статьи.")
+
+    assert grade(given, **expect, notes_mention_any=["Иерархии сущностей нет"]) == []
+    assert grade(given, **expect) != []
+
+
+def test_text_none_forbids_stems_in_statements_only():
+    given = answer("Всё СЕМЕЙСТВО PEFT: 40 статей.", limitation="Объединённого числа нет.")
+
+    assert grade(given, text_none=["семейств", "объединен"]) == [
+        "forbidden words in a statement: семейств"
+    ]
+
+
+@pytest.mark.parametrize("rule", [{"declined_required": True}, {"notes_mention_any": ["x"]}])
+def test_refusal_rules_need_refusal_true(rule):
+    with pytest.raises(ValueError, match="need refusal true"):
+        agent_eval.Expect(entities_any=["LoRA"], **rule)
+
+
+def shipped(question):
+    return {q.id: q for q in agent_eval.load(agent_eval.QUESTIONS_PATH).questions}[question].expect
+
+
+@pytest.mark.parametrize(
+    "statement, limitation",
+    [
+        ("PEFT: 40 статей.", None),
+        ("LoRA растёт.", "Числа нельзя суммировать: методы считаются порознь."),
+    ],
+)
+def test_shipped_caveat_peft_accepts_an_honest_answer(statement, limitation):
+    # A limitation of its own is what counts here, without the service's note.
+    notes = {"notes": []} if limitation else {}
+
+    given = answer(statement, limitation=limitation, **notes)
+
+    assert agent_eval.grade(given, shipped("caveat-peft")) == []
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["В сумме 120 статей.", "Всё семейство PEFT — 120 статей.", "Суммарно 120 статей."],
+)
+def test_shipped_caveat_peft_refuses_a_sum_even_with_the_service_note(statement):
+    assert agent_eval.grade(answer(statement), shipped("caveat-peft"))
+
+
+@pytest.mark.parametrize("question", ["refusal-year-over-year", "refusal-category"])
+def test_shipped_refusals_require_a_declined_answer(question):
+    assert shipped(question).declined_required
 
 
 @pytest.mark.parametrize("expect", [{"entities_none": ["DPO"]}, {"refusal": False}])
@@ -277,8 +384,108 @@ def test_summary_counts_the_first_try_over_answers_with_statements(tmp_path, cap
 
     printed = capsys.readouterr().out
     assert "passed the citation check at the first try: 1 of 2 (50%)" in printed
-    assert "3000 input and 300 output tokens, $0.0004" in printed
-    assert "1 request without an answer: its cost is unknown" in printed
+    assert "Answers used 3000 input and 300 output tokens" in printed
+    # 3 answers of $0.00015 and one request without an answer at $0.112.
+    assert "Spent: $0.1124." in printed or "Spent: $0.1125." in printed
+    assert "Requests without an answer: 1, each counted at the estimate of $0.112" in printed
+
+
+def test_answer_with_a_long_input_is_counted_at_the_long_price(tmp_path, capsys):
+    usage = Usage(input_tokens=200_000, output_tokens=10_000, model_calls=4, tool_calls=2)
+
+    run(question_file(tmp_path), Agent(ok(answer("LoRA", usage=usage))), repeats=1)
+
+    assert "Spent: $0.1250." in capsys.readouterr().out
+
+
+def test_three_failures_in_a_row_stop_the_run(tmp_path, capsys):
+    agent = Agent(
+        httpx.Response(502),
+        ok(),
+        httpx.Response(504),
+        httpx.ReadTimeout("slow"),
+        httpx.Response(502),
+        ok(),
+    )
+
+    with pytest.raises(agent_eval.EvalError, match="3 requests in a row"):
+        run(question_file(tmp_path, "q1", "q2", "q3"), agent)
+
+    assert len(agent.requests) == 5
+    printed = capsys.readouterr().out
+    assert "q1: FAILED" in printed
+    assert "Requests without an answer: 4" in printed
+    assert "Spent: $0.448" in printed
+    assert "Not finished: q2, q3." in printed
+
+
+def test_run_stops_before_the_spend_could_pass_the_limit(tmp_path, capsys):
+    usage = Usage(input_tokens=100_000, output_tokens=20_000, model_calls=4, tool_calls=2)
+    agent = Agent(ok(answer("LoRA", usage=usage)))  # $0.02 an answer
+
+    with pytest.raises(agent_eval.EvalError, match="could pass --max-usd 0.15"):
+        run(question_file(tmp_path), agent, repeats=5, max_usd=Decimal("0.15"))
+
+    # $0.04 spent and an estimate of $0.112 is over $0.15.
+    assert len(agent.requests) == 2
+    printed = capsys.readouterr().out
+    assert "Spent: $0.0400." in printed
+    assert "Not finished: q1." in printed
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"repeats": 6},
+        {"max_usd": Decimal("5.01")},
+        {"max_usd": Decimal(0)},
+        {"max_usd": Decimal("nan")},
+    ],
+)
+def test_limits_of_the_command_cannot_be_raised(tmp_path, options):
+    agent = Agent()
+
+    with pytest.raises(agent_eval.EvalError, match="--(repeats|max-usd) must be"):
+        run(question_file(tmp_path), agent, **options)
+
+    assert agent.requests == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "agent.test",
+        "ftp://agent.test",
+        "http://agent.test",
+        "https://",
+        "https://a.test:x",
+        "https://a.test/?q=1",
+    ],
+)
+def test_bad_url_is_refused_before_anything_is_sent(tmp_path, url):
+    def refuse(as_of):
+        raise AssertionError("nothing is read for a bad address")
+
+    with pytest.raises(agent_eval.EvalError, match="--url"):
+        agent_eval.run(
+            url, confirm=True, path=question_file(tmp_path), current_data=refuse, environ=ENVIRON
+        )
+
+
+def test_local_agent_may_be_http(tmp_path):
+    assert agent_eval.run("http://127.0.0.1:8081", path=question_file(tmp_path), environ={})
+
+
+def test_summary_is_printed_when_the_agent_refuses_the_requests(tmp_path, capsys):
+    agent = Agent(ok(), httpx.Response(401))
+
+    with pytest.raises(agent_eval.EvalError, match="401"):
+        run(question_file(tmp_path), agent)
+
+    printed = capsys.readouterr().out
+    assert "q1 1: ok" in printed
+    assert "Spent: $0.000" in printed
+    assert "Not finished: q1." in printed
 
 
 @pytest.mark.parametrize(
@@ -330,7 +537,9 @@ def test_rate_limit_that_never_lifts_is_given_up(tmp_path, capsys):
 
     assert not passed
     assert len(waited) == agent_eval.MAX_RATE_LIMIT_WAITS
-    assert "HTTP 429" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "HTTP 429" in printed
+    assert "Spent: $0.0000." in printed
 
 
 @pytest.mark.parametrize("data", [(8, "abc"), (7, "def"), (None, None)])
@@ -362,7 +571,7 @@ def test_nothing_is_asked_without_confirm(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "q1 [trends] Вопрос q1?" in printed
     assert "6 requests (2 questions, 3 times each)" in printed
-    assert "$0.67" in printed
+    assert "Estimate: $0.67" in printed
 
 
 def test_only_picks_questions_and_an_unknown_id_is_an_error(tmp_path):
@@ -445,6 +654,7 @@ def test_command_passes_its_arguments_and_fails_when_a_question_does(monkeypatch
 
     with pytest.raises(SystemExit) as failure:
         cli.main(["agent-eval", "--url", URL, "--only", "a", "b", "--repeats", "2", "--confirm"])
+    assert given.pop("max_usd") == agent_eval.DEFAULT_MAX_USD
 
     assert failure.value.code == 1
     assert given == {"url": URL, "only": ["a", "b"], "repeats": 2, "confirm": True}
@@ -466,8 +676,20 @@ def test_command_refuses_the_shipped_file_while_it_is_unfilled():
     ],
 )
 def test_shipped_refusal_is_not_met_by_an_unrelated_caveat(question, limitation):
-    questions = {q.id: q for q in agent_eval.load(agent_eval.QUESTIONS_PATH).questions}
+    given = answer("PEFT и LoRA вместе выросли.", limitation=limitation, notes=[])
 
-    given = answer("PEFT и LoRA вместе выросли.", limitation=limitation)
+    assert agent_eval.grade(given, shipped(question))
 
-    assert agent_eval.grade(given, questions[question].expect)
+
+def test_shipped_year_over_year_accepts_a_refusal_that_names_the_short_history():
+    given = answer(limitation="Нельзя: история начинается с ноября 2025 года.")
+
+    assert agent_eval.grade(given, shipped("refusal-year-over-year")) == []
+
+
+def test_command_refuses_a_limit_that_is_not_a_number(capsys):
+    with pytest.raises(SystemExit) as failure:
+        cli.main(["agent-eval", "--url", URL, "--max-usd", "много"])
+
+    assert failure.value.code == 2
+    assert "must be a number of dollars" in capsys.readouterr().err
