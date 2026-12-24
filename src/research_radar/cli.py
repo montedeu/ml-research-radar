@@ -121,15 +121,21 @@ def main(argv: list[str] | None = None) -> None:
         required=True,  # a default that moves with the day would make a repeat a new sample
         help="the last paper date the sample may contain (YYYY-MM-DD)",
     )
-    sample.add_argument(
-        "--no-reasoning", action="store_true", help="switch the model's reasoning off"
-    )
+    sample.add_argument("--reasoning", action="store_true", help="leave the model's reasoning on")
     sample.add_argument(
         "--confirm", action="store_true", help="send; without it only the estimate is shown"
     )
     run_report = parsers["run-report"]
     run_report.add_argument("--run", type=_positive, required=True, help="the extraction run id")
     run_report.add_argument("--against", type=_positive, help="another run to compare it with")
+    run_report.add_argument(
+        "--growth-on",
+        type=date.fromisoformat,
+        help="also print what rises and fades in the run on this day (YYYY-MM-DD)",
+    )
+    run_report.add_argument(
+        "--min-mentions", type=_positive, help="with --growth-on: the threshold (20 by default)"
+    )
     run_report.add_argument(
         "--show", type=_count, default=0, help="with --against: papers to print the difference of"
     )
@@ -162,6 +168,8 @@ def main(argv: list[str] | None = None) -> None:
         help="the gold set before or after the corrections of its labels",
     )
     args = parser.parse_args(argv)
+    if args.command == "run-report" and args.min_mentions and not args.growth_on:
+        parser.error("--min-mentions works only together with --growth-on")
     if args.command == "full-run":
         if (args.restart or args.abandon_sending) and not args.confirm:
             parser.error("--restart and --abandon-sending work only together with --confirm")
@@ -276,7 +284,7 @@ def main(argv: list[str] | None = None) -> None:
                     extraction.AnthropicModelClient(),
                     samples.Sample(args.papers, args.seed, args.through),
                     model=EXTRACTION_MODEL,
-                    config=extraction.RequestConfig(reasoning=not args.no_reasoning),
+                    config=extraction.RequestConfig(reasoning=args.reasoning),
                     confirm=args.confirm,
                 )
             except (
@@ -292,6 +300,15 @@ def main(argv: list[str] | None = None) -> None:
         with database.connect() as connection:
             try:
                 print(samples.report(connection, args.run))
+                if args.growth_on:
+                    print(
+                        samples.growth_report(
+                            connection,
+                            args.run,
+                            as_of=args.growth_on,
+                            min_mentions=args.min_mentions or 20,
+                        )
+                    )
                 if args.against:
                     print(samples.report(connection, args.against))
                     print(samples.compare(connection, args.run, args.against, show=args.show))

@@ -9,7 +9,7 @@ from fakes import FakeModel
 from research_radar import extraction
 from research_radar.extraction import ExtractionResult
 from research_radar.mentions import PaperMentions
-from research_radar.named_in import is_named_in
+from research_radar.named_in import is_named_in, without_size
 from research_radar.papers import text_hash
 from research_radar.settings import EXTRACTION_MODEL
 from research_radar.stop_list import read_stop_list, stop_list
@@ -54,6 +54,32 @@ def test_a_name_the_text_lacks_is_not_found(spelling):
     assert not is_named_in(spelling, f"{TITLE}\n{ABSTRACT}")
 
 
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("Llama 3.1 8B", "Llama 3.1"),
+        ("Llama-3.1-8B-Instruct", "Llama-3.1-Instruct"),
+        ("Mixtral-8x7B", "Mixtral"),
+        ("qwen2.5-0.5b", "qwen2.5"),
+        ("Gemma 3 270M", "Gemma 3"),
+        ("Qwen3-30B-A3B", "Qwen3"),
+        ("Qwen3-235B-A22B-Instruct", "Qwen3-Instruct"),
+        ("Llama-3-8B/70B", "Llama-3"),
+        ("Gemma-3n-4B-E2B", "Gemma-3n"),
+        ("Mixtral 8×7B", "Mixtral"),
+        ("Mixtral-8X7B", "Mixtral"),
+        ("Llama-3.1-8B_Instruct", "Llama-3.1_Instruct"),
+        ("GPT-4o", "GPT-4o"),
+        ("Whisper large-v3", "Whisper large-v3"),
+        ("GPT-5-mini", "GPT-5-mini"),
+        ("T5-3Bx", "T5-3Bx"),
+        ("7B", "7B"),
+    ],
+)
+def test_a_number_of_parameters_is_no_part_of_a_model_name(written, name):
+    assert without_size(written) == name
+
+
 def test_made_up_and_general_names_are_dropped_and_counted(database_url):
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
@@ -64,6 +90,7 @@ def test_made_up_and_general_names_are_dropped_and_counted(database_url):
         )
         found = [
             ("method", "LoRA"),
+            ("model", "Llama-3.1-8B-Instruct"),
             ("model", "LLMs"),
             ("model", "Large Language Model"),
             ("task", "machine translation"),
@@ -83,8 +110,11 @@ def test_made_up_and_general_names_are_dropped_and_counted(database_url):
 
         counts = extraction.collect(connection, model, batch_id)
 
-        assert counts == Counter(extracted=1, mentions=1, not_in_text=1, stop_listed=2)
-        assert connection.execute("SELECT spelling FROM mention").fetchall() == [("LoRA",)]
+        assert counts == Counter(extracted=1, mentions=2, not_in_text=1, stop_listed=2)
+        assert connection.execute("SELECT spelling FROM mention ORDER BY 1").fetchall() == [
+            ("Llama-3.1-Instruct",),
+            ("LoRA",),
+        ]
         assert connection.execute("SELECT count(*) FROM paper_extraction").fetchone() == (1,)
 
 

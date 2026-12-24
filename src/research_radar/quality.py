@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 from research_radar import normalize
 from research_radar.extraction import GIVEN_UP_SQL, require_idle
 from research_radar.mentions import EntityType, Mention
+from research_radar.named_in import without_size
 from research_radar.settings import EXTRACTION_MAX_ATTEMPTS
 from research_radar.synonyms import current_dictionary
 
@@ -242,9 +243,12 @@ def _measure(
 
 def _triples(rows, synonyms: dict[str, str]) -> set[tuple[str, str, str]]:
     """(paper, canonical name, type), by the same rule as the paper_entity view; a spelling
-    of nothing but punctuation names nothing and is dropped, as when mentions are stored."""
+    of nothing but punctuation names nothing and is dropped, and a model loses its number of
+    parameters, as when mentions are stored."""
     triples = set()
     for arxiv_id, entity_type, spelling in rows:
+        if entity_type == "model":
+            spelling = without_size(spelling)
         form = normalize.normal_form(spelling)
         if form:
             triples.add((arxiv_id, synonyms.get(form, form), entity_type))
