@@ -20,6 +20,7 @@ from research_radar.agent import AnthropicAgentModel, Turn
 from research_radar.citations import DraftAnswer, DraftStatement
 from research_radar.settings import (
     AGENT_MAX_OUTPUT_TOKENS,
+    AGENT_MODEL_TIMEOUT_SECONDS,
     AGENT_QUESTION_TIMEOUT_SECONDS,
     AGENT_REQUESTS_PER_MINUTE,
 )
@@ -306,6 +307,7 @@ def test_question_deadline_is_inside_the_cloud_run_request_timeout():
     (request_timeout,) = re.findall(r"--timeout (\d+)", run)
 
     assert int(request_timeout) - 20 >= AGENT_QUESTION_TIMEOUT_SECONDS
+    assert AGENT_QUESTION_TIMEOUT_SECONDS > AGENT_MODEL_TIMEOUT_SECONDS
 
 
 # The deploy's own scripts, run by bash with a gcloud that only records what it was asked.
