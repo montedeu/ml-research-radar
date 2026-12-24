@@ -51,3 +51,29 @@ EXTRACTION_MAX_GIVEN_UP_SHARE = 0.01
 # the job was down for long or a full run was just switched to, and sending is a decision
 # (the job stops, and the run is repeated with --max-extract-papers).
 EXTRACTION_DAILY_MAX_PAPERS = 500
+
+# The agent (docs/adr/0006; its ceiling is CLAUDE.md's $5). Moving it to a stronger model is
+# the developer's decision.
+AGENT_MODEL = "claude-haiku-5-5"
+# Haiku 5.5's default, stated so that a change of the default does not change the agent.
+AGENT_EFFORT = "medium"
+# Thinking counts toward it.
+AGENT_MAX_OUTPUT_TOKENS = 8000
+# Turns in which the model's tool calls are run; then it answers with what it has.
+AGENT_MAX_TOOL_ROUNDS = 6
+AGENT_MAX_QUESTION_CHARS = 1000
+# Calls run for one question, over all turns: a turn may ask for any number at once.
+AGENT_MAX_TOOL_CALLS = 12
+# Of one tool result shown to the model. A default rising_entities answer (10 entities with 5
+# papers each, titles of 100 characters) is about 14,000 characters and fits. 12 results of
+# this size are 192,000 characters, about 77,000 tokens at 2.5 characters a token: under the
+# 100,000 above which Haiku 5.5 costs five times more, with room for the prompt. An
+# estimate, not a count.
+AGENT_MAX_RESULT_CHARS = 16_000
+# No retries: a repeated attempt would be paid for and missing from `usage`.
+AGENT_MODEL_MAX_RETRIES = 0
+# Without streaming nothing arrives until the answer is whole, so this covers all of it:
+# AGENT_MAX_OUTPUT_TOKENS at 50 tokens a second is 160 seconds.
+AGENT_MODEL_TIMEOUT_SECONDS = 180
+# Of one request to the MCP server.
+AGENT_MCP_TIMEOUT_SECONDS = 60
