@@ -456,3 +456,18 @@ def test_command_refuses_the_shipped_file_while_it_is_unfilled():
 
     with pytest.raises(SystemExit, match="error: .*not filled in"):
         cli.main(["agent-eval", "--url", URL])
+
+
+@pytest.mark.parametrize(
+    "question, limitation",
+    [
+        ("refusal-year-over-year", "История начинается 1 ноября 2025."),
+        ("caveat-peft", "Отдельные статьи могли быть учтены дважды."),
+    ],
+)
+def test_shipped_refusal_is_not_met_by_an_unrelated_caveat(question, limitation):
+    questions = {q.id: q for q in agent_eval.load(agent_eval.QUESTIONS_PATH).questions}
+
+    given = answer("PEFT и LoRA вместе выросли.", limitation=limitation)
+
+    assert agent_eval.grade(given, questions[question].expect)
