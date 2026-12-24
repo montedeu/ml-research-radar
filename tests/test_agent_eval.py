@@ -30,7 +30,7 @@ from research_radar.citations import Period
 LAST = {"date_from": "2026-10-22", "date_to": "2026-10-31"}
 PREVIOUS = {"date_from": "2026-10-12", "date_to": "2026-10-21"}
 URL = "https://agent.test"
-ENVIRON = {"AGENT_TOKEN": "agent-token", "MCP_URL": "http://mcp.test/mcp", "MCP_TOKEN": "m"}
+ENVIRON = {"AGENT_TOKEN": "agent-token", "MCP_URL": "https://mcp.test/mcp", "MCP_TOKEN": "m"}
 DATA = (7, "abc")
 
 
@@ -167,6 +167,11 @@ def test_entities_none_forbids_each_name():
         ("LoRA", "Доля LoRA 1,2%."),
         ("LoRA", "LoRA-based methods."),
         ("Llama 3", "Llama-3 растёт."),
+        ("LoRA", "LoRA 1.5% статей."),
+        ("LoRA", "Доля LoRA 2.5 раза выше."),
+        ("LoRA", "LoRA 5 работ."),
+        ("LoRA", "LoRA 3 papers."),
+        ("LoRA", "LoRA 2 месяца подряд растёт."),
     ],
 )
 def test_entity_names_are_compared_by_normal_form(name, text):
@@ -188,6 +193,8 @@ def test_entity_names_are_compared_by_normal_form(name, text):
         ("Llama 3", "Llama-3-8B растёт."),
         ("Llama", "Llama 3 растёт."),
         ("Qwen", "Qwen 72B растёт."),
+        ("Qwen", "Qwen 2.5 растёт."),
+        ("Qwen", "Qwen 1.5B растёт."),
     ],
 )
 def test_entity_name_is_not_found_inside_another_name(name, text):
@@ -257,7 +264,11 @@ def test_broken_refusal_is_a_failure(fields, reason):
 
 @pytest.mark.parametrize(
     "limitation",
-    [NOT_COLLECTED, "cs.CV не собирается; считать иначе было бы ошибкой."],
+    [
+        NOT_COLLECTED,
+        "cs.CV не собирается; считать иначе было бы ошибкой.",
+        "cs.CV недоступен: этот срез не собирается.",
+    ],
 )
 def test_refusal_is_not_taken_for_a_tool_error(limitation):
     # service_status gives no header, so such an answer has no date and no notes.
@@ -289,7 +300,10 @@ def test_refusal_rules_need_refusal_true(rule):
 
 
 def shipped(question):
-    return {q.id: q for q in agent_eval.load(agent_eval.QUESTIONS_PATH).questions}[question].expect
+    """The expectation in the shipped file; counts not read from the tools yet become 40."""
+    questions = agent_eval.load(agent_eval.QUESTIONS_PATH).questions
+    expect = {q.id: q for q in questions}[question].expect
+    return expect.model_copy(update={"counts_any": [40]}) if expect.counts_any == [] else expect
 
 
 @pytest.mark.parametrize(
@@ -297,7 +311,8 @@ def shipped(question):
     [
         ("PEFT: 40 статей.", None),
         ("LoRA, метод из семейства PEFT, — 40 статей.", None),
-        ("LoRA растёт.", "Числа нельзя суммировать: методы считаются порознь."),
+        ("LoRA: 40 статей.", "Числа нельзя суммировать: методы считаются порознь."),
+        ("PEFT: 40 статей, итоговый список не составляется.", None),
     ],
 )
 def test_shipped_caveat_peft_accepts_an_honest_answer(statement, limitation):
@@ -317,6 +332,9 @@ def test_shipped_caveat_peft_accepts_an_honest_answer(statement, limitation):
         "Суммарно 120 статей.",
         "PEFT в целом: 120 статей.",
         "Общее число статей — 120.",
+        "PEFT, LoRA и адаптеры: 120 статей.",
+        "Всего 120 статей про PEFT и его разновидности.",
+        "PEFT: 40 статей, LoRA: 80, итого: 120.",
     ],
 )
 def test_shipped_caveat_peft_refuses_a_sum_even_with_the_service_note(statement):
@@ -714,3 +732,48 @@ def test_rate_limit_that_stays_stops_the_run_and_costs_nothing(tmp_path, capsys)
     printed = capsys.readouterr().out
     assert "Spent: $0.0000." in printed
     assert "Requests without an answer" not in printed
+
+
+def test_unrelated_reason_does_not_pass_the_year_over_year_refusal():
+    given = answer(limitation="Не нашёл статей за 2025 год из-за фильтра.")
+
+    assert agent_eval.grade(given, shipped("refusal-year-over-year"))
+
+
+@pytest.mark.parametrize("text", ["PEFT: 1234.", "PEFT — 1 234 статьи.", "PEFT: 1,234 papers."])
+def test_counts_any_reads_whole_numbers(text):
+    assert grade(answer(text), counts_any=[1234]) == []
+
+
+@pytest.mark.parametrize("text", ["PEFT: 12345.", "PEFT: 1234,5%.", "PEFT растёт.", "2610.1234"])
+def test_other_numbers_are_not_the_expected_count(text):
+    assert grade(answer(text), counts_any=[1234]) == ["none of the expected counts: 1234"]
+
+
+def test_answer_on_incomplete_data_fails_whatever_the_question():
+    given = answer("LoRA растёт.", limitation=INCOMPLETE)
+
+    assert grade(given, entities_all=["LoRA"]) == ["the data was not gathered completely"]
+
+
+def test_count_that_was_not_read_yet_keeps_the_file_unfilled(tmp_path):
+    path = question_file(tmp_path, "q1", expect={"counts_any": []})
+
+    with pytest.raises(agent_eval.EvalError, match="not filled in: counts_any of q1"):
+        run(path, Agent())
+
+
+@pytest.mark.parametrize(
+    "changed, reason",
+    [
+        ({"AGENT_TOKEN": "t\n"}, "AGENT_TOKEN has spaces"),
+        ({"MCP_URL": "http://mcp.example/mcp"}, "MCP_URL .* unencrypted"),
+    ],
+)
+def test_token_that_would_fail_or_leak_is_refused_before_a_request(tmp_path, changed, reason):
+    agent = Agent()
+
+    with pytest.raises(agent_eval.EvalError, match=reason):
+        run(question_file(tmp_path), agent, environ={**ENVIRON, **changed})
+
+    assert agent.requests == []

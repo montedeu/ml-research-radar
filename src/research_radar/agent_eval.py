@@ -52,7 +52,8 @@ MAX_WAIT_SECONDS = 60
 # A run of failures means the service is down, and each may have cost money.
 MAX_FAILURES_IN_A_ROW = 3
 MAX_REPEATS = 5
-# Of one run. The ceiling is all the agent may spend (CLAUDE.md), and the default is under it.
+# Of one run: what earlier runs spent is not known here. The ceiling is all the agent may spend
+# (CLAUDE.md), and the default is under it, since the last request can cost more than estimated.
 DEFAULT_MAX_USD = Decimal("4.50")
 CEILING_USD = Decimal(5)
 
@@ -66,7 +67,10 @@ class Expect(BaseModel):
 
     With `refusal` true the limitation must hold one of `limitation_mentions_any` (or the
     service's notes one of `notes_mention_any`), declined or not; statements are allowed
-    unless `declined_required`. Without the words the answer must be declined."""
+    unless `declined_required`. Without the words the answer must be declined.
+
+    `counts_any` are the numbers the tools give, one of which the statements must name: an
+    invented total then fails whatever its wording. Empty means not read from the tools yet."""
 
     # A misspelt rule must not turn into no rule.
     model_config = ConfigDict(extra="forbid")
@@ -77,6 +81,7 @@ class Expect(BaseModel):
     papers_any: list[str] | None = Field(None, min_length=1)
     periods: list[Period] | None = Field(None, min_length=1)
     text_none: list[str] | None = Field(None, min_length=1)  # stems, in the statements
+    counts_any: list[int] | None = None
     refusal: bool | None = None
     declined_required: bool = False
     limitation_mentions_any: list[str] | None = Field(None, min_length=1)
@@ -119,7 +124,11 @@ class QuestionFile(BaseModel):
     def unfilled(self) -> list[str]:
         top = ("as_of", "extraction_run", "dictionary_sha256")
         missing = [name for name in top if getattr(self, name) is None]
-        return missing + [f"expect of {q.id}" for q in self.questions if q.expect is None]
+        return missing + [
+            f"expect of {q.id}" if q.expect is None else f"counts_any of {q.id}"
+            for q in self.questions
+            if q.expect is None or q.expect.counts_any == []
+        ]
 
 
 def load(path: Path) -> QuestionFile:
@@ -131,12 +140,21 @@ _HYPHEN = "[-‐‑‒–—−]"
 _DESCRIBING = "(?:based|like|style)"
 # What follows a name as its version or size: "Llama 3 8B". Numbers of two digits and more
 # are left to be counts.
-# A digit before "%", "раз", "стат..." or a decimal comma is a number of something.
-_VERSION = r"(?:v?\d(?!\d)(?:\.\d+)*[a-z]?|\d+(?:\.\d+)?[bmk])(?!\w|,\d|\s*%|\s+(?:раз|стат))"
+# A digit before "%", "раз", "стат..." or another counted word is a number of something. The
+# group is atomic: "1.5%" must not be read as the version "1" before ".5%".
+_COUNTED = (
+    r"раз|стат|работ|публикац|аннотац|упоминан|процент|пункт|дн|недел|месяц|год|лет"
+    r"|papers?|articles?|abstracts?|mentions?|times|percent|days?|weeks?|months?|years?"
+)
+_VERSION = (
+    r"(?>v?\d(?!\d)(?:\.\d+)*[a-z]?|\d+(?:\.\d+)?[bmk])"
+    rf"(?!\w|[.,]\d|\s*%|\s+(?:{_COUNTED}))"
+)
 
 
 # The answer does not carry the errors of its tool calls, so only a limitation that names
-# one can be seen. A bare "ошибк" would also catch "adding them up would be a mistake".
+# one can be seen. A bare "ошибк" would also catch "adding them up would be a mistake", and a
+# bare "недоступ" the right refusal "cs.CV is unavailable: it is not collected".
 _TOOL_ERRORS = [
     "ошибка инструмент",
     "ошибку инструмент",
@@ -145,7 +163,11 @@ _TOOL_ERRORS = [
     "вернул ошибк",
     "вернули ошибк",
     "не удалось получить",
-    "недоступ",
+    "инструмент недоступ",
+    "инструменты недоступ",
+    "сервис недоступ",
+    "сервер недоступ",
+    "временно недоступ",
     "tool error",
 ]
 
@@ -173,6 +195,12 @@ def _holds(text: str, words: list[str] | None) -> bool:
     return any(_plain(word) in _plain(text) for word in words or [])
 
 
+def _counts(text: str) -> set[int]:
+    """The whole numbers of the text, "1 234" and "1,234" being one; no decimals."""
+    found = re.findall(r"(?<![\w.,])(?:\d{1,3}(?:[ ,]\d{3})+|\d+)(?!\w|[.,]\d)", _plain(text))
+    return {int(re.sub("[ ,]", "", number)) for number in found}
+
+
 def _refusal_reasons(answer: AgentAnswer, expect: Expect) -> list[str]:
     reasons = []
     if expect.declined_required and not answer.declined:
@@ -188,8 +216,6 @@ def _refusal_reasons(answer: AgentAnswer, expect: Expect) -> list[str]:
     # With statements the violations are reported as "not verified".
     if answer.declined and answer.violations:
         reasons.append(f"the refusal has violations: {' '.join(answer.violations)}")
-    if INCOMPLETE in (answer.limitation or ""):
-        reasons.append("the data was not gathered completely")
     if _holds(answer.limitation or "", _TOOL_ERRORS):
         reasons.append("a tool failed: that is no reason to refuse")
     return reasons
@@ -215,6 +241,12 @@ def grade(answer: AgentAnswer, expect: Expect) -> list[str]:
     # A declined answer is never verified: there is no statement to verify.
     if not answer.declined and not answer.verified:
         reasons.insert(0, f"not verified: {violations}")
+
+    if INCOMPLETE in limitation:
+        reasons.append("the data was not gathered completely")
+    counts = set().union(*(_counts(statement.text) for statement in answer.statements))
+    if expect.counts_any and answer.statements and not counts & set(expect.counts_any):
+        reasons.append(f"none of the expected counts: {', '.join(map(str, expect.counts_any))}")
 
     # Each statement on its own, so that no name is put together from two of them.
     def named(name: str) -> bool:
@@ -429,19 +461,19 @@ def _print_summary(answers: list[AgentAnswer], spent: Decimal, unanswered: int) 
         )
 
 
-def _check_url(url: str) -> None:
+def _check_url(url: str, name: str = "--url") -> None:
     """Before anything is sent: the token goes with every request."""
     try:
         parsed = httpx.URL(url)
     except httpx.InvalidURL as error:
-        raise EvalError(f"--url {url!r} is not an address: {error}") from error
+        raise EvalError(f"{name} {url!r} is not an address: {error}") from error
     local = parsed.host in ("localhost", "127.0.0.1", "::1")
     if not parsed.host or parsed.scheme not in ("https", "http"):
-        raise EvalError(f"--url {url!r} must be an https:// address")
+        raise EvalError(f"{name} {url!r} must be an https:// address")
     if parsed.scheme == "http" and not local:
-        raise EvalError(f"--url {url!r} would send the token unencrypted; use https://")
+        raise EvalError(f"{name} {url!r} would send the token unencrypted; use https://")
     if parsed.query or parsed.fragment:
-        raise EvalError(f"--url {url!r} must have no query or fragment")
+        raise EvalError(f"{name} {url!r} must have no query or fragment")
 
 
 def run(
@@ -486,6 +518,9 @@ def run(
     needed = ("AGENT_TOKEN", "MCP_URL", "MCP_TOKEN")
     if unset := [name for name in needed if not environ.get(name)]:
         raise EvalError(f"{', '.join(unset)} not set")
+    if padded := [name for name in needed if environ[name] != environ[name].strip()]:
+        raise EvalError(f"{', '.join(padded)} has spaces or a line end around it")
+    _check_url(environ["MCP_URL"], "MCP_URL")
     current = (current_data or _mcp_data(environ))(file.as_of)
     if current != (file.extraction_run, file.dictionary_sha256):
         raise EvalError(
