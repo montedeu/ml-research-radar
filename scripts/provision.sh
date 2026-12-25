@@ -416,7 +416,8 @@ store_anthropic_keys() {
     fi
     unset ANTHROPIC_KEY KEY_SHA ANSWER MESSAGE
     if has_secret "$ANTHROPIC_SECRET"; then
-      # Each key is read by the account that spends it, and by no other.
+      # Each key goes to the account that spends it. A binding made for another account
+      # before the agent had its own is not removed here.
       KEY_READER="$GCP_RUNTIME_SA"
       [[ "$ANTHROPIC_SECRET" == "$AGENT_KEY_SECRET" ]] && KEY_READER="$GCP_AGENT_SA"
       run gcloud secrets add-iam-policy-binding "$ANTHROPIC_SECRET" --project="$GCP_PROJECT_ID" \
@@ -714,6 +715,11 @@ for account in "$GCP_RUNTIME_SA" "$GCP_AGENT_SA"; do
   run gcloud secrets add-iam-policy-binding "$TOKEN_SECRET" --project="$GCP_PROJECT_ID" \
     --member="serviceAccount:$account" --role=roles/secretmanager.secretAccessor --format=none
 done
+# Created by hand (README); a project that had it before the agent's own account gets the binding.
+if has_secret agent-token; then
+  run gcloud secrets add-iam-policy-binding agent-token --project="$GCP_PROJECT_ID" \
+    --member="serviceAccount:$GCP_AGENT_SA" --role=roles/secretmanager.secretAccessor --format=none
+fi
 note "To read it later:"
 note "  CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=$TOKEN_SECRET --project=$GCP_PROJECT_ID --no-log-http"
 pause
