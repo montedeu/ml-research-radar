@@ -25,7 +25,11 @@ from research_radar.synonyms import current_dictionary
 LABELS = ("before", "after")
 TYPES: tuple[str, ...] = get_args(EntityType)
 # What the service says about every figure of quality (CLAUDE.md, "Что сервис оговаривает").
-CAVEAT = "The figures are for cs.CL and for the rules as read by one annotator."
+CAVEAT = (
+    "The figures are for cs.CL and one annotator's reading of the rules; the gold set was then"
+    " corrected by an AI assistant (Claude), so errors it shares with the extraction model do not"
+    " show in the 'after' figures (ADR 0005)."
+)
 
 
 class GoldPaper(BaseModel):
