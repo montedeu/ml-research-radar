@@ -22,7 +22,7 @@ COPY src/ src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-default-groups --no-editable
 
-# --- runtime: only the venv, no uv, no source ---
+# --- runtime: the venv and the gold set, no uv, no source ---
 FROM python:3.12.16-slim-trixie
 
 RUN groupadd -r appgroup && useradd -r -g appgroup appuser
@@ -30,6 +30,8 @@ RUN groupadd -r appgroup && useradd -r -g appgroup appuser
 WORKDIR /app
 
 COPY --from=build /app/.venv .venv
+# The gold set, for `radar measure` as a job run: it needs the database, which only the jobs reach.
+COPY gold/*.jsonl gold/
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
