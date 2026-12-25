@@ -9,6 +9,7 @@ from psycopg.conninfo import make_conninfo
 
 from research_radar import arxiv_api, collect, papers
 from research_radar.arxiv_api import ArxivClient, Paper
+from research_radar.history_summary import slice_collected_through
 from research_radar.job_log import latest_runs
 from research_radar.settings import HISTORY_START
 
@@ -314,6 +315,137 @@ def test_interrupted_backfill_keeps_the_days_it_finished(connection, fake_arxiv)
     )
 
 
+# --- the weekly re-read -----------------------------------------------------------------------
+
+TUESDAY = date(2026, 12, 29)
+
+
+def collection_marks(connection):
+    return connection.execute(
+        "SELECT backfilled_through, updated_through FROM collection_state"
+    ).fetchall()
+
+
+def test_reread_stores_a_late_paper_the_daily_job_never_sees(connection, fake_arxiv):
+    submitted = NOW - timedelta(days=30)
+    connection.execute(
+        "INSERT INTO collection_state (category, backfilled_through, updated_through)"
+        " VALUES ('cs.CL', %s, %s)",
+        (NOW.date(), NOW),
+    )
+    marks = collection_marks(connection)
+    # Published today, but both of its dates are those of the submission.
+    fake_arxiv.papers = [paper("late", updated=submitted)]
+    collect.collect_updates(connection, fake_arxiv, "cs.CL")
+    assert not stored(connection, "late")
+
+    counts = collect.reread(connection, fake_arxiv, "cs.CL")
+
+    assert dict(counts) == {"received": 1, "new": 1, "days": collect.REREAD_DAYS}
+    assert stored(connection, "late")
+    assert collection_marks(connection) == marks
+
+
+def test_reread_asks_for_the_last_ninety_closed_days(connection, fake_arxiv):
+    collect.reread(connection, fake_arxiv, "cs.CL", today=TUESDAY)
+
+    assert fake_arxiv.days_asked[0] == date(2026, 9, 29)
+    assert fake_arxiv.days_asked[-1] == date(2026, 12, 27)
+    assert len(fake_arxiv.days_asked) == 90
+
+
+def test_reread_does_not_go_before_the_history(connection, fake_arxiv):
+    collect.reread(connection, fake_arxiv, "cs.CL", today=HISTORY_START + timedelta(days=5))
+
+    assert fake_arxiv.days_asked[0] == HISTORY_START
+
+
+def test_reread_stops_at_its_time_limit_and_keeps_what_it_read(connection, fake_arxiv):
+    fake_arxiv.papers = [paper("late", first=date(2026, 9, 29))]
+    times = iter([0.0, 1.0, collect.REREAD_TIME_LIMIT_SECONDS + 1])
+
+    with pytest.raises(RuntimeError, match="2026-09-30, after 1 days"):
+        collect.reread(connection, fake_arxiv, "cs.CL", today=TUESDAY, clock=lambda: next(times))
+    connection.rollback()
+
+    assert stored(connection, "late")
+
+
+def log_reread(connection, started_at, status="succeeded"):
+    connection.execute(
+        "INSERT INTO job_run (job, started_at, status) VALUES ('reread', %s, %s)",
+        (started_at, status),
+    )
+
+
+@pytest.mark.parametrize(
+    "today, due",
+    [
+        (date(2026, 12, 28), False),  # Monday
+        (TUESDAY, True),
+        (date(2026, 12, 30), True),
+        (date(2026, 12, 31), True),
+        (date(2027, 1, 1), False),  # Friday
+        (date(2027, 1, 2), False),
+        (date(2027, 1, 3), False),
+    ],
+)
+def test_first_reread_waits_for_a_day_between_tuesday_and_thursday(connection, today, due):
+    assert collect.reread_due(connection, today) is due
+
+
+def test_reread_is_due_a_week_after_the_last_one_by_date(connection):
+    # Late in the day: a week later at the usual hour is less than seven full days.
+    log_reread(connection, datetime(2026, 12, 29, 20, 0, tzinfo=UTC))
+
+    assert not collect.reread_due(connection, date(2026, 12, 31))
+    assert collect.reread_due(connection, date(2027, 1, 5))
+
+
+def test_failed_reread_does_not_count_as_done(connection):
+    log_reread(connection, datetime(2026, 12, 29, 5, 0, tzinfo=UTC), status="failed")
+
+    assert collect.reread_due(connection, date(2026, 12, 30))
+
+
+def test_reread_step_logs_a_run_only_when_it_is_due(database_url, fake_arxiv):
+    collect.run_reread_if_due(database_url, fake_arxiv, today=date(2027, 1, 1))
+    with psycopg.connect(database_url) as connection:
+        assert latest_runs(connection) == []
+
+    collect.run_reread_if_due(database_url, fake_arxiv, today=TUESDAY)
+    with psycopg.connect(database_url) as connection:
+        (run,) = latest_runs(connection)
+    assert (run.job, run.status) == ("reread", "succeeded")
+
+
+def test_failed_reread_does_not_move_the_collected_boundary(database_url, fake_arxiv):
+    collect.run(database_url, fake_arxiv)
+    collect.run_backfill(database_url, fake_arxiv)
+    with psycopg.connect(database_url) as connection:
+        before = slice_collected_through(connection, "cs.CL")
+
+    def broken(category, day):
+        raise RuntimeError("arXiv is down")
+
+    fake_arxiv.submitted_on = broken
+    with pytest.raises(RuntimeError):
+        collect.run_reread(database_url, fake_arxiv)
+
+    with psycopg.connect(database_url) as connection:
+        assert before is not None
+        assert slice_collected_through(connection, "cs.CL") == before
+
+
+def test_each_step_logs_only_its_own_requests(database_url, fake_arxiv):
+    collect.run(database_url, fake_arxiv)
+    collect.run_reread(database_url, fake_arxiv)
+
+    with psycopg.connect(database_url) as connection:
+        requests = {run.job: run.details["requests"] for run in latest_runs(connection)}
+    assert requests == {"collect": 1, "reread": collect.REREAD_DAYS}
+
+
 # --- one collection job at a time -------------------------------------------------------------
 
 
@@ -383,11 +515,11 @@ def test_jobs_connect_to_the_direct_address_of_a_pooled_url(fake_arxiv, monkeypa
     monkeypatch.setattr(collect, "connect", record)
     pooled = "postgresql://u:p@ep-a-1-pooler.x.neon.tech/db"
 
-    for job in (collect.run, collect.run_backfill):
+    for job in (collect.run, collect.run_backfill, collect.run_reread, collect.run_reread_if_due):
         with pytest.raises(ConnectionError):
             job(pooled, fake_arxiv)
 
-    assert len(asked) == 2
+    assert len(asked) == 4
     assert all("ep-a-1.x.neon.tech" in url and "pooler" not in url for url in asked)
 
 
