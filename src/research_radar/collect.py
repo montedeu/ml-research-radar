@@ -1,10 +1,13 @@
-"""Collects Papers from arXiv: the history once, then every day what changed.
+"""Collects Papers from arXiv: the history once, then every day what changed, and once a
+week the last months again, for the papers arXiv published late.
 
-Both jobs are safe to repeat. A Paper is stored by its arXiv id, so reading one twice
-changes nothing, and each job records how far it got only after committing that work.
+All three jobs are safe to repeat. A Paper is stored by its arXiv id, so reading one twice
+changes nothing, and a job that records how far it got does so only after committing that work.
 """
 
+import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
@@ -28,7 +31,19 @@ FIRST_RUN_LOOKBACK = timedelta(days=7)
 MAX_PAPERS_PER_DAILY_RUN = 5000
 # arXiv finishes publishing a day's submissions later; a day this recent may be incomplete.
 BACKFILL_LAG_DAYS = 2
-# An arbitrary constant: the key of the Postgres advisory lock shared by both jobs.
+# The weekly re-read: arXiv publishes some papers long after their submission, without
+# moving their date of update, so the daily job never meets them (ADR 0003, #103).
+REREAD_JOB = "reread"  # not "backfill": history_summary reads the outcome of that job
+REREAD_DAYS = 90
+REREAD_EVERY = timedelta(days=7)
+# Until the extraction of a late paper is collected, by the next daily run, the processed
+# history ends before that paper's date. The daily job does not run at weekends: from Tuesday
+# to Thursday that takes one day, and Monday already has the weekend's papers to extract.
+REREAD_WEEKDAYS = (1, 2, 3)  # date.weekday(): Tuesday, Wednesday, Thursday
+# No new day is started past this; the day being read may still wait out what is left of the
+# client's budget of 429 waits. The extraction step comes after, in the same 60 minutes.
+REREAD_TIME_LIMIT_SECONDS = 1200.0
+# An arbitrary constant: the key of the Postgres advisory lock shared by all the jobs.
 COLLECTION_LOCK = 20251101
 
 
@@ -118,11 +133,55 @@ def backfill(
     return counts
 
 
+def reread(
+    connection: psycopg.Connection,
+    client: ArxivClient,
+    category: str,
+    *,
+    today: date | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Counter:
+    """Reads the last REREAD_DAYS days again by the date of submission and stores what is new.
+
+    Moves neither mark of the slice: they belong to the backfill and the daily job. Goes from
+    the newest day back: a run stopped by the time limit has no mark to resume from, and the
+    days it leaves out are then the ones that earlier re-reads have already covered.
+    """
+    connection.commit()  # nothing stays open while the client waits for arXiv
+    started = clock()
+    day = (today or datetime.now(UTC).date()) - timedelta(days=BACKFILL_LAG_DAYS)
+    first_day = max(HISTORY_START, day - timedelta(days=REREAD_DAYS - 1))
+
+    counts: Counter = Counter()
+    while day >= first_day:
+        if clock() - started > REREAD_TIME_LIMIT_SECONDS:
+            raise RuntimeError(
+                f"{category}: stopped at {day}, after {counts['days']} days: no new day is"
+                f" started past {REREAD_TIME_LIMIT_SECONDS:.0f} s"
+            )
+        _store_all(connection, list(client.submitted_on(category, day)), counts)
+        connection.commit()  # per day, like the backfill
+        counts["days"] += 1
+        day -= timedelta(days=1)
+    return counts
+
+
+def reread_due(connection: psycopg.Connection, today: date) -> bool:
+    """True on a day for the re-read, when the last one that succeeded is a week old."""
+    (last,) = connection.execute(
+        "SELECT max(started_at) FROM job_run WHERE job = %s AND status = 'succeeded'",
+        (REREAD_JOB,),
+    ).fetchone()
+    # By date: by the hour, a run that started late would push the next one to the day after.
+    old = last is None or today - last.astimezone(UTC).date() >= REREAD_EVERY
+    return old and today.weekday() in REREAD_WEEKDAYS
+
+
 def _take_collection_lock(connection: psycopg.Connection) -> bool:
     """True when this session now holds the lock shared by the collection jobs.
 
-    arXiv allows one connection for everything this project runs, and the daily job and
-    the backfill lock the same rows in opposite orders. The lock is held by the session
+    arXiv allows one connection for everything this project runs, and the jobs lock the
+    same rows in different orders. The lock is held by the session
     and goes when the connection closes (see database.require_direct for the pooler).
     """
     require_direct(connection)
@@ -164,6 +223,8 @@ def _keep_session(connection: psycopg.Connection) -> None:
 
 def _run(job: str, work, url: str | None, client: ArxivClient | None) -> None:
     client = client or ArxivClient()
+    # The steps of the daily job share a client, so its counter may not start at zero.
+    requests_before = client.requests
     url = direct_url(url or database_url())
     with connect(url) as connection, record_run(connection, job) as details:
         if not _take_collection_lock(connection):
@@ -173,7 +234,7 @@ def _run(job: str, work, url: str | None, client: ArxivClient | None) -> None:
             try:
                 details[category] = dict(work(connection, client, category))
             finally:
-                details["requests"] = client.requests
+                details["requests"] = client.requests - requests_before
 
 
 def run(
@@ -204,3 +265,19 @@ def run_coverage(
 
 def run_backfill(url: str | None = None, client: ArxivClient | None = None) -> None:
     _run("backfill", backfill, url, client)
+
+
+def run_reread(url: str | None = None, client: ArxivClient | None = None) -> None:
+    _run(REREAD_JOB, reread, url, client)
+
+
+def run_reread_if_due(
+    url: str | None = None, client: ArxivClient | None = None, *, today: date | None = None
+) -> None:
+    """The daily job's step. A day that is not due leaves no row in the run log, where it
+    would hide how the last re-read ended."""
+    url = direct_url(url or database_url())
+    with connect(url) as connection:
+        due = reread_due(connection, today or datetime.now(UTC).date())
+    if due:
+        run_reread(url, client)
