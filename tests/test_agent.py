@@ -18,7 +18,15 @@ import pytest
 from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from test_rising_entities import AS_OF, Corpus, rising_lora
 
-from research_radar import agent, agent_eval, agent_server, growth, mcp_server
+from research_radar import (
+    agent,
+    agent_eval,
+    agent_server,
+    entity_stats,
+    growth,
+    mcp_server,
+    rising,
+)
 from research_radar.agent import AgentAnswer, AnthropicAgentModel, Reply, Turn
 from research_radar.citations import DraftAnswer, DraftStatement, Period
 from research_radar.header import NOTES
@@ -395,12 +403,15 @@ def test_prompt_tells_a_year_is_two_half_years(paper):
     assert model.answered[0][0] == system
 
 
-def test_prompt_has_the_rules_the_first_evaluation_asked_for():
-    """Mistakes of 25 December 2026 (#15): 90 days called half a year, a limit told as a total,
-    monthly shares left out for want of a paper to cite."""
-    assert "90 days are not half a year" in agent.SYSTEM_PROMPT
-    assert "its length is not how many papers there are" in agent.SYSTEM_PROMPT
-    assert "Never leave out figures that were asked for" in agent.SYSTEM_PROMPT
+def test_fields_the_prompt_explains_are_those_of_the_tools():
+    """The prompt says which fields count the papers of an entity and which do not."""
+    trend, month = rising.EntityTrend.model_fields, entity_stats.Month.model_fields
+    assert {"mentions_last", "mentions_previous"} <= trend.keys()
+    assert {"mentions", "papers"} <= month.keys()
+    assert "mentions" in entity_stats.EntityHistory.model_fields
+    assert "total" in rising.RisingResult.model_fields
+    for name in ("mentions, mentions_last and mentions_previous", "total counts", "truncated"):
+        assert name in agent.SYSTEM_PROMPT
 
 
 def test_usage_counts_every_model_call(paper):

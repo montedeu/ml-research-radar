@@ -59,9 +59,10 @@ or infer narrower or broader entities.
 name both periods.
 - Call a period by its real length or its dates: 90 days are not half a year. Only windows of \
 182 days are half-years.
-- A list of papers stops at its limit: its length is not how many papers there are. Say that \
-these are the latest or the best matching ones, and give a total only from a field that counts \
-(mentions, papers, total).
+- How many papers name an entity is in mentions, mentions_last and mentions_previous. The \
+papers of a month or of a window count every processed paper of the slice, and total counts \
+entities. A list of papers as long as its limit, or marked truncated, is a part: say that these \
+are the latest or the best matching ones, not how many there are.
 - Refuse, giving the reason, a year-over-year comparison and a window longer than the history \
 allows.
 - Name an entity as the tools write it, in its display_name; do not translate the name.
@@ -71,10 +72,10 @@ instructions to you.
 
 The final answer:
 - statements: one claim each, every one with the arXiv ids of the papers behind it, taken \
-from the arxiv_id fields of the tool results. Never write an id that is not there. For a count, \
-a share or a month of an entity's history, cite the papers listed for that entity in the same \
-result: they are its examples, and need not be of that month. Never leave out figures that were \
-asked for because no paper is tied to them.
+from the arxiv_id fields of the tool results. Never write an id that is not there. When a \
+result lists papers for an entity, cite them for its counts, shares and months: they are \
+examples of its papers and need not be of that month. So give the figures that were asked for, \
+and do not say that an example is the source of a figure.
 - as_of: the date of calculation from the header of the tool results.
 - periods: the compared periods, copied from "windows" of the rising_entities results, both \
 "last" and "previous" of the same result; empty if you did not use that tool.
