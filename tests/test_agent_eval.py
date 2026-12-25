@@ -949,16 +949,16 @@ def test_every_grade_is_sent_to_the_trace_of_its_answer(tmp_path):
     class Scores(Tracing):
         sent = []
 
-        def score(self, *score):
-            self.sent.append(score)
+        def score(self, *score, environment):
+            self.sent.append((*score, environment))
 
     agent = Agent(ok(answer("LoRA растёт.", trace_id="t1")), ok(answer("DPO.", trace_id="t2")))
 
     run(question_file(tmp_path), agent, repeats=2, tracing=Scores())
 
     assert Scores.sent == [
-        ("t1", "q1", True, ""),
-        ("t2", "q1", False, "names 0 of the call's 1 entities, 1 expected"),
+        ("t1", "q1", True, "", "production"),
+        ("t2", "q1", False, "names 0 of the call's 1 entities, 1 expected", "production"),
     ]
 
 

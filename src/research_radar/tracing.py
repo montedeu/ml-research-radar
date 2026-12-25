@@ -27,6 +27,7 @@ from research_radar.settings import (
 log = logging.getLogger(__name__)
 
 VARIABLES = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
+PRODUCTION, DEVELOPMENT = "production", "development"
 # The answer waits for the sending: Cloud Run gives a process no CPU between requests.
 FLUSH_TIMEOUT_SECONDS = 5.0
 
@@ -86,11 +87,17 @@ class Tracing:
                 # Kept from the library, which would send the message and the traceback: they
                 # may name hosts. The type is what the client of the agent sees as well.
                 error = raised
-                observation.update(level="ERROR", status_message=type(raised).__name__)
+                cause = raised
+                while isinstance(cause, BaseExceptionGroup):  # a task group wraps the cause
+                    cause = cause.exceptions[0]
+                observation.update(level="ERROR", status_message=type(cause).__name__)
         if error is not None:
             raise error
 
-    def score(self, trace_id: str | None, name: str, passed: bool, comment: str) -> None:
+    def score(
+        self, trace_id: str | None, name: str, passed: bool, comment: str, *, environment: str
+    ) -> None:
+        """`environment` is that of the graded agent, not of this process."""
         if self._client and trace_id:
             self._client.create_score(
                 trace_id=trace_id,
@@ -98,6 +105,7 @@ class Tracing:
                 value=float(passed),
                 data_type="BOOLEAN",
                 comment=comment or None,
+                environment=environment,
             )
 
     async def send(self) -> None:
@@ -105,7 +113,10 @@ class Tracing:
         if self._client is None:
             return
         with anyio.move_on_after(FLUSH_TIMEOUT_SECONDS) as deadline:
-            await anyio.to_thread.run_sync(self._client.flush, abandon_on_cancel=True)
+            try:
+                await anyio.to_thread.run_sync(self._client.flush, abandon_on_cancel=True)
+            except Exception:  # the answer is ready and paid for
+                log.exception("the trace was not sent")
         if deadline.cancelled_caught:
             log.warning("the trace was not sent within %.0f s", FLUSH_TIMEOUT_SECONDS)
 
@@ -125,7 +136,7 @@ def from_environment(environ: Mapping[str, str] = os.environ) -> Tracing:
         public_key=public_key,
         secret_key=secret_key,
         base_url=base_url,
-        environment="production" if in_cloud else "development",
+        environment=PRODUCTION if in_cloud else DEVELOPMENT,
         release=environ.get("K_REVISION"),
         # Only the steps recorded here: the MCP library opens spans of its own.
         should_export_span=is_langfuse_span,

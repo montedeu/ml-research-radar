@@ -126,7 +126,6 @@ def application(
         try:
             # Cancels the graph, so that no further model call follows.
             with (
-                anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline,
                 tracing.step(
                     "agent",
                     "answer-question",
@@ -134,6 +133,8 @@ def application(
                     # The question set asks for the results: its traces can be told apart.
                     metadata={"with_tool_results": asked.include_tool_results},
                 ) as step,
+                # Inside the step, which then records a timeout and not a cancellation.
+                anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline,
             ):
                 answer = await answer_question(
                     asked.question,

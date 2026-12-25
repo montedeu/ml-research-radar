@@ -40,7 +40,7 @@ from research_radar.settings import (
     AGENT_PRICES_USD_PER_MTOK,
     HISTORY_START,
 )
-from research_radar.tracing import Tracing, from_environment
+from research_radar.tracing import DEVELOPMENT, PRODUCTION, Tracing, from_environment
 
 QUESTIONS_PATH = Path(__file__).parent / "data" / "agent_questions.json"
 
@@ -488,6 +488,7 @@ def _evaluate(
     max_usd: Decimal,
     log: Callable[[dict], None],
     tracing: Tracing,
+    environment: str,
     ask: Callable[[dict], AgentAnswer | Failure],
 ) -> bool:
     """Ask and print question by question; the summary is printed however the run ends."""
@@ -525,7 +526,13 @@ def _evaluate(
                         reasons = grade(answer, question.expect)
                     except Exception as error:  # the answer is paid for: keep it and go on
                         reasons = [f"could not be graded: {type(error).__name__}: {error}"]
-                    tracing.score(answer.trace_id, question.id, not reasons, "; ".join(reasons))
+                    tracing.score(
+                        answer.trace_id,
+                        question.id,
+                        not reasons,
+                        "; ".join(reasons),
+                        environment=environment,
+                    )
                     if not question.expect.only_counts_of_tools:
                         doubtful = counts_not_from_tools(answer)
                 outcomes.append(not reasons)
@@ -644,6 +651,8 @@ def run(
             max_usd,
             log,
             tracing,
+            # Only an agent on this machine may be asked over http (_check_url).
+            PRODUCTION if url.lower().startswith("https:") else DEVELOPMENT,
             lambda body: _ask(http, url, token, body, sleep),
         )
     return passed

@@ -22,7 +22,7 @@ from test_agent import (  # noqa: F401
     tool_turn,
 )
 
-from research_radar import tracing
+from research_radar import agent_server, tracing
 from research_radar.tracing import Tracing
 
 _keys = count()
@@ -238,8 +238,8 @@ def test_score_goes_to_the_trace_of_the_answer():
         def create_score(self, **score):
             scores.append(score)
 
-    Tracing(Client()).score("abc", "rising-methods", False, "names 0")
-    Tracing(Client()).score(None, "rising-methods", True, "")
+    Tracing(Client()).score("abc", "rising-methods", False, "names 0", environment="production")
+    Tracing(Client()).score(None, "rising-methods", True, "", environment="production")
 
     assert scores == [
         {
@@ -248,6 +248,7 @@ def test_score_goes_to_the_trace_of_the_answer():
             "value": 0.0,
             "data_type": "BOOLEAN",
             "comment": "names 0",
+            "environment": "production",
         }
     ]
 
@@ -308,3 +309,41 @@ def test_spans_of_other_libraries_are_not_sent(monkeypatch):
     anyio.run(on.send)
 
     assert [span.name for span in exporter.get_finished_spans()] == ["answer-question"]
+
+
+def test_question_records_the_error_its_client_gets(paper, recorded, monkeypatch):  # noqa: F811
+    tracing, exporter = recorded
+
+    class Slow(FakeModel):
+        async def gather(self, system, messages, tools):
+            await anyio.sleep(10)
+
+    class Wrapped(FakeModel):
+        async def gather(self, system, messages, tools):
+            raise ExceptionGroup("tasks", [ExceptionGroup("inner", [ConnectionError("host")])])
+
+    wrapped = post(Wrapped([], []), tracing)
+    monkeypatch.setattr(agent_server, "AGENT_QUESTION_TIMEOUT_SECONDS", 0.2)
+    late = post(Slow([], []), tracing)
+
+    assert (late.status_code, late.json()) == (504, {"error": "TimeoutError"})
+    assert wrapped.json() == {"error": "ConnectionError"}
+    roots = [span for span in exporter.get_finished_spans() if span.name == "answer-question"]
+    assert [attribute(root, "status_message") for root in roots] == [
+        "ConnectionError",
+        "TimeoutError",
+    ]
+
+
+def test_failure_of_the_sending_does_not_lose_the_answer(paper, caplog):  # noqa: F811
+    client = Langfuse(public_key="pk-broken", secret_key="s", tracing_enabled=False)
+
+    def broken():
+        raise RuntimeError("no network")
+
+    client.flush = broken
+
+    response = post(FakeModel([tool_turn(), done_turn()], [draft(paper)]), Tracing(client))
+
+    assert response.status_code == 200
+    assert "the trace was not sent" in caplog.text
