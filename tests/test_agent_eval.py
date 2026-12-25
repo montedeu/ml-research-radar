@@ -163,7 +163,7 @@ def test_further_calls_beside_the_right_one_are_allowed():
     assert grade(answer("LoRA растёт.", calls=calls), **METHODS, names=1) == []
 
 
-def test_repeated_call_is_graded_by_its_best_match():
+def test_repeated_calls_are_graded_by_what_they_found_together():
     calls = [rising("DPO", "GRPO"), rising("DPO", "GRPO", "LoRA", limit=50)]
 
     assert grade(answer("Растут DPO, GRPO и LoRA.", calls=calls), **METHODS, names=3) == []
@@ -338,7 +338,14 @@ def test_longer_name_does_not_name_the_shorter_one_inside_it():
 
 @pytest.mark.parametrize(
     "sum_written",
-    ["2050 статей", "всего в 2050 статьях", "5,2 тыс. статей", "4.5k papers", "3000-5000 статей"],
+    [
+        "2050 статей",
+        "всего в 2050 аннотациях",
+        "of 2050 LoRA papers",
+        "5,2 тыс. статей",
+        "4.5k papers",
+        "3000-5000 статей",
+    ],
 )
 def test_sum_is_found_however_it_is_written(sum_written):
     given = answer(
@@ -381,6 +388,52 @@ def test_number_inside_a_text_of_the_tool_is_from_the_tool():
     call.result["message"] = "The longest window available is 210 days."
 
     given = refusal("Не складываются; окно не длиннее 210 дней.", "no_hierarchy", calls=[call])
+    assert agent_eval.grade(given, shipped("caveat-peft")) == []
+
+
+@pytest.mark.parametrize("query", ['"machine translation" OR summarization', "summarization"])
+def test_query_for_something_else_as_well_is_another_call(query):
+    call = search("2612.00001", entity=None, query=query, date_from="2026-11-24")
+
+    given = answer("Вот статья.", calls=[call], ids=["2612.00001"])
+    assert "was not made" in agent_eval.grade(given, shipped("search-translation"))[0]
+
+
+def test_narrow_search_beside_a_full_one_does_not_lower_the_bar():
+    calls = [search("2612.00009"), search(*[f"2612.0000{i}" for i in range(5)])]
+    given = answer("Есть статья.", calls=calls, ids=["2612.00009"])
+
+    assert agent_eval.grade(given, shipped("search-rag")) == [
+        "cites 1 of the call's 6 papers, 3 expected"
+    ]
+
+
+def test_numbers_sent_as_text_are_read_as_the_tools_read_them():
+    call = rising("LoRA", limit="10", window_days="90")
+
+    assert grade(answer("LoRA растёт.", calls=[call]), **METHODS, names=1) == []
+
+
+def test_share_and_count_of_one_month_are_one_month():
+    call = history(m01=(40, 0.012), m02=(45, 0.0121), m03=(70, 0.03))
+    given = answer("LoRA: 1,2% (45 статей) в феврале.", calls=[call])
+
+    assert agent_eval.grade(given, shipped("history-lora")) == [
+        "gives 1 of the call's 3 months, 3 expected"
+    ]
+
+
+@pytest.mark.parametrize("text", ["LoRA-based methods grow.", "Растут LoRA-style методы."])
+def test_describing_ending_keeps_the_name(text):
+    assert grade(answer(text, calls=[rising("LoRA")]), **METHODS, names=1) == []
+
+
+@pytest.mark.parametrize(
+    "text", ["между 2025 и 2026 годами", "за весь 2026", "2025–2026 годы", "в ноябре 2025"]
+)
+def test_year_is_not_an_invented_count(text):
+    given = refusal(f"Не складываются, даже {text}.", "no_hierarchy")
+
     assert agent_eval.grade(given, shipped("caveat-peft")) == []
 
 
@@ -882,3 +935,19 @@ def test_every_grade_is_sent_to_the_trace_of_its_answer(tmp_path):
         ("t1", "q1", True, ""),
         ("t2", "q1", False, "names 0 of the call's 1 entities, 1 expected"),
     ]
+
+
+def test_answer_that_cannot_be_graded_is_kept_and_the_run_goes_on(tmp_path, monkeypatch):
+    def broken(answer, expect):
+        raise TypeError("unexpected")
+
+    monkeypatch.setattr(agent_eval, "grade", broken)
+    out = tmp_path / "answers.jsonl"
+    agent = Agent()
+
+    passed, _ = run(question_file(tmp_path, "q1", "q2"), agent, out=out, repeats=1)
+
+    assert not passed and len(agent.requests) == 2
+    first = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
+    assert first["reasons"] == ["could not be graded: TypeError: unexpected"]
+    assert first["answer"]["statements"]
