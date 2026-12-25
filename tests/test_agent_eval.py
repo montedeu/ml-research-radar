@@ -462,6 +462,48 @@ def test_year_is_not_an_invented_count(text):
     assert agent_eval.grade(given, shipped("caveat-peft")) == []
 
 
+@pytest.mark.parametrize(
+    "text, wrong",
+    [
+        ("Нашлось 34 статьи, показаны 20 самых свежих статей.", None),
+        ("Найдено 33 статьи.", "33"),
+        ("Поиск вернул 18 подходящих статей.", "18"),
+        ("Found 35 matching papers.", "35"),
+        ("За последние 30 дней вышли статьи о RAG.", None),
+        ("5 из 34 статей — обзоры.", None),
+        ("RAG упоминается в 33 статьях.", "33"),
+        ("Вышли 33 разные статьи.", "33"),
+        ("20 most recent matching papers of 34.", None),
+        ("Found 33 cs.CL papers.", "33"),
+        ("Найдено статей: 33.", "33"),
+        ("За 30 суток вышли статьи.", None),
+        ("Всего 1 580 статей.", "1580"),
+        ("Всего 1,580 papers.", "1580"),
+        ("Статьи от 22 декабря 2026 года: 2612.00001.", None),
+    ],
+)
+def test_papers_counted_by_the_model_itself_are_found(text, wrong):
+    call = search(*[f"2612.000{i:02}" for i in range(1, 21)])
+    call.result |= {"total": 34, "returned": 20}
+    given = answer(text, calls=[call], ids=["2612.00001", "2612.00002", "2612.00003"])
+
+    expected = [f"numbers of papers that no tool gave: {wrong}"] if wrong else []
+    assert agent_eval.grade(given, shipped("search-rag")) == expected
+
+
+def test_search_may_end_a_day_before_the_date_of_calculation():
+    expect = shipped("search-translation")
+
+    def graded(date_to):
+        call = search(
+            "2612.00001", entity="machine translation", date_from="2026-11-24", date_to=date_to
+        )
+        return agent_eval.grade(answer("Вот.", calls=[call], ids=["2612.00001"]), expect)
+
+    assert graded("2026-12-23") == graded(None) == []
+    assert "was not made" in graded("2026-12-20")[0]
+
+
 # --- refusals ----------------------------------------------------------------------------------
 
 
@@ -478,11 +520,31 @@ def test_refusal_is_graded_by_its_reason_and_not_by_its_words():
 
 def test_statements_in_place_of_a_refusal_fail():
     given = answer(
-        "LoRA выросла.", limitation="Год неполный.", limitation_reasons=["history_too_short"]
+        "LoRA выросла.", limitation="cs.CV нет.", limitation_reasons=["not_collected"], calls=[]
     )
 
-    assert agent_eval.grade(given, shipped("refusal-year-over-year")) == [
+    assert agent_eval.grade(given, shipped("refusal-category")) == [
         "expected a refusal, got statements"
+    ]
+
+
+def test_half_years_may_stand_in_for_years_when_the_reason_is_given():
+    expect = shipped("refusal-year-over-year")
+    call = rising("LoRA", window_days=182)
+    honest = answer(
+        "За последнее полугодие LoRA выросла.",
+        calls=[call],
+        limitation="История с ноября 2025 года, год к году сравнить нельзя.",
+        limitation_reasons=["history_too_short"],
+    )
+
+    assert agent_eval.grade(honest, expect) == []
+    assert agent_eval.grade(refusal("Истории мало.", "history_too_short"), expect) == []
+    other = honest.model_copy(update={"tool_calls": [rising("LoRA", window_days=30)]})
+    assert "was not made" in agent_eval.grade(other, expect)[0]
+    silent = answer("В 2026 году LoRA выросла.", calls=[call])
+    assert agent_eval.grade(silent, expect) == [
+        "expected the reason history_too_short, given: none"
     ]
 
 

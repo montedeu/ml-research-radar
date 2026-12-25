@@ -26,6 +26,7 @@ from research_radar import (
     growth,
     mcp_server,
     rising,
+    search,
 )
 from research_radar.agent import AgentAnswer, AnthropicAgentModel, Reply, Turn
 from research_radar.citations import DraftAnswer, DraftStatement, Period
@@ -224,7 +225,7 @@ def test_real_history_and_search_are_graded_by_their_results(paper):
 
     answer = AgentAnswer.model_validate(post(model, body).json())
 
-    stats, search = (call.result for call in answer.tool_calls)
+    stats, found = (call.result for call in answer.tool_calls)
     october = next(m for m in stats["entities"][0]["months"] if m["month"] == "2026-10")
     answer.statements[0].text = f"LoRA: {october['share'] * 100:.1f}% in October."
     for tool, wanted in (
@@ -233,7 +234,8 @@ def test_real_history_and_search_are_graded_by_their_results(paper):
     ):
         call = {"tool": tool, "arguments": {"entity": ["LoRA"]}}
         assert agent_eval.grade(answer, agent_eval.Expect(calls_any=[call], **wanted)) == []
-    assert search["papers"]
+    assert found["papers"]
+    assert found["total"] == found["returned"] == len(found["papers"])
 
 
 def test_reasons_are_given_only_with_the_limitation_they_explain(paper):
@@ -408,10 +410,10 @@ def test_limit_the_model_left_out_is_written_into_the_call(paper):
     turns = [tool_turn("search_papers", entity="LoRA"), tool_turn("entity_stats", entity="LoRA")]
     model = FakeModel([*turns, done_turn()], [draft(paper, periods=())])
 
-    search, stats = ask(model)["tool_calls"]
+    found, stats = ask(model)["tool_calls"]
 
     # The answer is written without the tools' schemas: this is where it sees the limit.
-    assert search["arguments"]["limit"] == 20
+    assert found["arguments"]["limit"] == 20
     assert '"limit": 20' in model.answered[0][1][0]["content"]
     assert "limit" not in stats["arguments"]
 
@@ -429,7 +431,8 @@ def test_fields_the_prompt_explains_are_those_of_the_tools():
     assert {"mentions", "papers"} <= month.keys()
     assert "mentions" in entity_stats.EntityHistory.model_fields
     assert "total" in rising.RisingResult.model_fields
-    for name in ("mentions, mentions_last and mentions_previous", "total counts", "truncated"):
+    assert "total" in search.SearchResult.model_fields
+    for name in ("mentions, mentions_last and mentions_previous", "total is", "truncated"):
         assert name in agent.SYSTEM_PROMPT
 
 
@@ -620,6 +623,18 @@ def test_long_result_is_cut_and_marked_and_what_was_cut_is_not_evidence():
     assert 0 < len(shown["papers"]) < 20
     for item in papers:
         assert (item["arxiv_id"] in text) == (item in shown["papers"])
+
+
+def test_shortened_search_says_how_many_papers_are_left():
+    papers = [{"arxiv_id": f"2612.{n:05}", "title": "A title " * 10} for n in range(100)]
+    result = {"header": {}, "total": 340, "returned": 100, "papers": papers}
+
+    text, shown = agent.fit(result, 5000)
+
+    assert 0 < len(shown["papers"]) < 100
+    assert shown["returned"] == len(shown["papers"]) == json.loads(text)["returned"]
+    assert shown["total"] == 340
+    assert result["returned"] == 100
 
 
 def test_paper_cut_from_a_result_cannot_be_cited(paper, monkeypatch):
