@@ -26,6 +26,7 @@ from research_radar.settings import (
     AGENT_QUESTION_TIMEOUT_SECONDS,
     AGENT_REQUESTS_PER_MINUTE,
 )
+from research_radar.tracing import Tracing, from_environment
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,9 @@ def application(
     token: str,
     http_client_factory: Callable[[dict[str, str]], httpx2.AsyncClient] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    tracing: Tracing | None = None,
 ) -> ASGIApp:
+    tracing = tracing or Tracing()
     if not token:
         raise SystemExit("AGENT_TOKEN is not set; the agent does not start without one")
     limit = MinuteLimit(AGENT_REQUESTS_PER_MINUTE, clock)
@@ -113,7 +116,10 @@ def application(
             )
         try:
             # Cancels the graph, so that no further model call follows.
-            with anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline:
+            with (
+                anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline,
+                tracing.step("agent", "question", asked.question) as step,
+            ):
                 answer = await answer_question(
                     asked.question,
                     as_of=asked.as_of,
@@ -121,7 +127,10 @@ def application(
                     mcp_url=mcp_url,
                     mcp_token=mcp_token,
                     http_client_factory=http_client_factory,
+                    tracing=tracing,
                 )
+                answer.trace_id = step.trace_id
+                step.result(answer.model_dump(mode="json", exclude={"tool_calls"}))
         except Exception as error:
             log.exception("a question could not be answered")
             # Past the deadline whatever came out is its doing, wrapped or not.
@@ -132,6 +141,8 @@ def application(
             while isinstance(error, BaseExceptionGroup):
                 error = error.exceptions[0]
             return JSONResponse({"error": type(error).__name__}, status_code=502)
+        finally:
+            await tracing.send()
         content = answer.model_dump(mode="json")
         if not asked.include_tool_results:
             for call in content["tool_calls"]:
@@ -158,6 +169,7 @@ def serve() -> None:
         mcp_url=os.environ["MCP_URL"],
         mcp_token=os.environ["MCP_TOKEN"],
         token=os.environ["AGENT_TOKEN"],
+        tracing=from_environment(),
     )
     # Cloud Run sets K_SERVICE; anywhere else only this machine can reach the agent.
     host = "0.0.0.0" if os.environ.get("K_SERVICE") else "127.0.0.1"

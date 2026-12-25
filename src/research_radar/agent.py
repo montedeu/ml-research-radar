@@ -39,6 +39,7 @@ from research_radar.settings import (
     AGENT_MODEL_MAX_RETRIES,
     AGENT_MODEL_TIMEOUT_SECONDS,
 )
+from research_radar.tracing import Tracing
 
 log = logging.getLogger(__name__)
 
@@ -205,6 +206,7 @@ class AgentAnswer(BaseModel):
     notes: list[str]
     tool_calls: list[ToolCall]  # in the order they were made
     usage: Usage
+    trace_id: str | None = None  # of the recorded steps in Langfuse, when that is on
 
 
 class _State(TypedDict, total=False):
@@ -229,6 +231,7 @@ async def answer_question(
     mcp_url: str,
     mcp_token: str,
     http_client_factory: Callable[[dict[str, str]], httpx2.AsyncClient] | None = None,
+    tracing: Tracing | None = None,
 ) -> AgentAnswer:
     """`http_client_factory` takes the headers and returns the client the MCP transport uses."""
     day = as_of or datetime.now(UTC).date() - timedelta(days=1)
@@ -248,7 +251,7 @@ async def answer_question(
             }
             for tool in (await mcp.list_tools()).tools
         ]
-        graph = _graph(question, day, model, mcp, tools)
+        graph = _graph(question, day, model, mcp, tools, tracing or Tracing())
         # Above the longest path: the tool rounds, then answer, check, fix, check, finish.
         state = await graph.ainvoke(
             {
@@ -270,14 +273,24 @@ def _http_client(headers: dict[str, str]) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(headers=headers, timeout=AGENT_MCP_TIMEOUT_SECONDS)
 
 
-def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list[dict]):
+def _graph(
+    question: str,
+    day: date,
+    model: AgentModel,
+    mcp: Client,
+    tools: list[dict],
+    tracing: Tracing,
+):
     """The graph of one request; the evidence and the usage are its own."""
     evidence = Evidence(asked_ids=set(map(bare_id, ids_in_text(question))))
     usage = Usage()
     schemas = {tool["name"]: tool["input_schema"] for tool in tools}
 
     async def gather(state: _State) -> _State:
-        turn = await model.gather(SYSTEM_PROMPT, state["messages"], tools)
+        with tracing.step("generation", "gather", state["messages"], model=AGENT_MODEL) as step:
+            turn = await model.gather(SYSTEM_PROMPT, state["messages"], tools)
+            step.result(turn.content)
+            step.tokens(AGENT_MODEL, turn.input_tokens, turn.output_tokens)
         usage.count(turn)
         # The blocks go back exactly as returned: thinking blocks must stay as they were.
         messages = [*state["messages"], {"role": "assistant", "content": turn.content}]
@@ -292,7 +305,9 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
             arguments = dict(block.input)
             if "as_of" in schemas.get(block.name, {}).get("properties", {}):
                 arguments["as_of"] = day.isoformat()
-            text, is_error = await call(block.name, arguments)
+            with tracing.step("tool", block.name, arguments) as step:
+                text, is_error = await call(block.name, arguments)
+                step.result(_parsed(text), error="tool error" if is_error else None)
             results.append(
                 {
                     "type": "tool_result",
@@ -334,8 +349,15 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
     def data_message(state: _State) -> dict:
         return _data_message(question, day, state["records"], state["incomplete"])
 
+    async def write(name: str, messages: list) -> Reply:
+        with tracing.step("generation", name, messages, model=AGENT_MODEL) as step:
+            reply = await model.answer(SYSTEM_PROMPT, messages)
+            step.result(reply.text)
+            step.tokens(AGENT_MODEL, reply.input_tokens, reply.output_tokens)
+        return reply
+
     async def write_answer(state: _State) -> _State:
-        reply = await model.answer(SYSTEM_PROMPT, [data_message(state)])
+        reply = await write("answer", [data_message(state)])
         usage.count(reply)
         return {"reply": reply, "draft": reply.draft}
 
@@ -371,7 +393,7 @@ def _graph(question: str, day: date, model: AgentModel, mcp: Client, tools: list
                 f"{listed}\nWrite the whole answer again without them.",
             }
         )
-        reply = await model.answer(SYSTEM_PROMPT, messages)
+        reply = await write("fix", messages)
         usage.count(reply)
         # A fix that did not parse leaves the previous answer, marked by its violations.
         return {"reply": reply, "draft": reply.draft or state["draft"], "fixed": True}

@@ -34,6 +34,8 @@ jobs:
       CLOUDSDK_RUN_REGION: ${{ vars.GCP_REGION }}
       RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
       AGENT_SA: ${{ vars.GCP_AGENT_SA }}
+      LANGFUSE_PUBLIC_KEY: ${{ vars.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL }}
       IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/research-radar:${{ github.sha }}
       MIGRATE_JOB: radar-migrate
       COLLECT_JOB: radar-collect
@@ -217,14 +219,22 @@ jobs:
           if [[ -z "$serving" || "$public" != true ]]; then
             echo "unproven=true" >> "$GITHUB_OUTPUT"
           fi
+          variables="MCP_URL=$mcp_url/mcp"
+          secrets="ANTHROPIC_API_KEY=anthropic-agent-key:latest,AGENT_TOKEN=agent-token:latest,MCP_TOKEN=mcp-token:latest"
+          # Tracing is on once its public key is a variable of the repository (README).
+          if [[ -n "${LANGFUSE_PUBLIC_KEY:-}" ]]; then
+            [[ -n "${LANGFUSE_BASE_URL:-}" ]] || { echo "::error::the variable LANGFUSE_BASE_URL is not set"; exit 1; }
+            variables+=",LANGFUSE_PUBLIC_KEY=$LANGFUSE_PUBLIC_KEY,LANGFUSE_BASE_URL=$LANGFUSE_BASE_URL"
+            secrets+=",LANGFUSE_SECRET_KEY=langfuse-secret-key:latest"
+          fi
           gcloud run deploy "$AGENT_SERVICE" \
             --image "$IMAGE" --args serve-agent \
             --service-account "$AGENT_SA" \
             --allow-unauthenticated \
             --min-instances 0 --max-instances 1 --concurrency 4 --timeout 300 \
             --cpu 1 --memory 512Mi \
-            --set-env-vars "MCP_URL=$mcp_url/mcp" \
-            --set-secrets ANTHROPIC_API_KEY=anthropic-agent-key:latest,AGENT_TOKEN=agent-token:latest,MCP_TOKEN=mcp-token:latest \
+            --set-env-vars "$variables" \
+            --set-secrets "$secrets" \
             --tag candidate "${traffic[@]}" \
             --quiet
 

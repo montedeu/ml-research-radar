@@ -1,0 +1,214 @@
+"""Tracing of the agent with the real Langfuse client and an exporter that keeps the spans here."""
+
+import json
+import threading
+import time
+from itertools import count
+
+import anyio
+import pytest
+from langfuse import Langfuse
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from test_agent import AS_OF, FakeModel, done_turn, draft, paper, served, tool_turn  # noqa: F401
+
+from research_radar import tracing
+from research_radar.tracing import Tracing
+
+_keys = count()
+
+
+@pytest.fixture
+def recorded():
+    """Tracing that sends nowhere, and its exporter. The client is kept per public key."""
+    exporter = InMemorySpanExporter()
+    client = Langfuse(
+        public_key=f"pk-test-{next(_keys)}",
+        secret_key="sk-test",
+        base_url="http://langfuse.test",
+        tracer_provider=TracerProvider(),
+        span_exporter=exporter,
+    )
+    yield Tracing(client), exporter
+    client.shutdown()
+
+
+def post(model, tracing, question="What rises?"):
+    async def run():
+        async with served(model, tracing=tracing) as client:
+            body = {"question": question, "as_of": AS_OF.isoformat()}
+            return await client.post("/ask", json=body)
+
+    return anyio.run(run)
+
+
+def attribute(span, name):
+    return span.attributes.get(f"langfuse.observation.{name}")
+
+
+def test_steps_of_a_question_are_one_trace(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+    model = FakeModel([tool_turn(), done_turn()], [draft(paper)])
+
+    answer = post(model, tracing).json()
+
+    # Sent before the answer: Cloud Run gives no CPU after it.
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(spans) == {"question", "gather", "rising_entities", "answer"}
+    root = spans.pop("question")
+    assert answer["trace_id"] == format(root.context.trace_id, "032x")
+    assert {span.parent.span_id for span in spans.values()} == {root.context.span_id}
+    assert {name: attribute(span, "type") for name, span in spans.items()} == {
+        "gather": "generation",
+        "rising_entities": "tool",
+        "answer": "generation",
+    }
+    assert json.loads(attribute(spans["rising_entities"], "input"))["window_days"] == 10
+    assert "LoRA" in attribute(spans["rising_entities"], "output")
+
+
+def test_model_call_has_its_tokens_and_cost(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+    post(FakeModel([done_turn()], [draft(paper), draft(paper)]), tracing)
+
+    (written,) = [span for span in exporter.get_finished_spans() if span.name == "answer"]
+    assert json.loads(attribute(written, "usage_details")) == {"input": 1000, "output": 100}
+    # 1000 at $0.10 and 100 at $0.50 a million.
+    assert json.loads(attribute(written, "cost_details")) == {"total": pytest.approx(0.00015)}
+
+
+def test_cost_of_a_long_prompt_is_higher_and_of_an_unknown_model_absent():
+    assert (
+        tracing.cost_usd("claude-haiku-5-5", 200_000, 0)
+        == 5 * tracing.cost_usd("claude-haiku-5-5", 100_000, 0) * 2
+    )
+    assert tracing.cost_usd("another-model", 1, 1) is None
+
+
+def test_failure_is_recorded_by_its_type_only(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+
+    class Broken(FakeModel):
+        async def gather(self, system, messages, tools):
+            raise ConnectionError("cannot reach secret-host.internal")
+
+    response = post(Broken([], []), tracing)
+
+    assert (response.status_code, response.json()) == (502, {"error": "ConnectionError"})
+    spans = exporter.get_finished_spans()
+    assert {span.name for span in spans} == {"gather", "question"}
+    for span in spans:
+        assert "secret-host" not in span.to_json()
+    (gather,) = [span for span in spans if span.name == "gather"]
+    assert attribute(gather, "level") == "ERROR"
+    assert attribute(gather, "status_message") == "ConnectionError"
+
+
+def test_questions_at_the_same_time_do_not_mix(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+
+    async def run():
+        async with (
+            served(Echo(paper), tracing=tracing) as client,
+            anyio.create_task_group() as tasks,
+        ):
+            for number in range(3):
+                body = {"question": f"Question {number}", "as_of": AS_OF.isoformat()}
+                tasks.start_soon(lambda body=body: client.post("/ask", json=body))
+
+    anyio.run(run)
+
+    spans = exporter.get_finished_spans()
+    roots = {span.context.trace_id: span for span in spans if span.name == "question"}
+    assert len(roots) == 3
+    for span in spans:
+        if span.name == "gather":
+            root = roots[span.context.trace_id]
+            assert json.loads(json.dumps(attribute(root, "input"))) in attribute(span, "input")
+
+
+class Echo:
+    """Answers every question at once, giving the others a turn in between."""
+
+    def __init__(self, paper):
+        self.paper = paper
+
+    async def gather(self, system, messages, tools):
+        await anyio.sleep(0.01)
+        return done_turn()
+
+    async def answer(self, system, messages):
+        await anyio.sleep(0.01)
+        return await FakeModel([], [draft(self.paper)]).answer(system, messages)
+
+
+def test_answer_does_not_wait_for_a_langfuse_that_hangs(paper, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tracing, "FLUSH_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+
+    class Hanging(Tracing):
+        def __init__(self):
+            super().__init__(Langfuse(public_key="pk-hang", secret_key="s", tracing_enabled=False))
+            self._client.flush = lambda: release.wait(10)
+
+    started = time.monotonic()
+    try:
+        response = post(FakeModel([tool_turn(), done_turn()], [draft(paper)]), Hanging())
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert response.status_code == 200
+    assert elapsed < 5
+
+
+def test_without_the_keys_nothing_is_recorded(paper, monkeypatch, caplog):  # noqa: F811
+    def refuse(*args, **kwargs):
+        raise AssertionError("no client without the keys")
+
+    monkeypatch.setattr(tracing, "Langfuse", refuse)
+    partial = {"LANGFUSE_PUBLIC_KEY": "pk", "LANGFUSE_BASE_URL": "https://langfuse.test"}
+
+    off = tracing.from_environment({})
+    assert caplog.text == ""
+    tracing.from_environment(partial)
+
+    assert "LANGFUSE_SECRET_KEY not set" in caplog.text
+    answer = post(FakeModel([tool_turn(), done_turn()], [draft(paper)]), off).json()
+    assert (answer["verified"], answer["trace_id"]) == (True, None)
+
+
+def test_keys_are_passed_without_the_line_end_of_a_secret(monkeypatch):
+    given = {}
+    monkeypatch.setattr(tracing, "Langfuse", lambda **options: given.update(options))
+
+    tracing.from_environment(
+        {
+            "LANGFUSE_PUBLIC_KEY": "pk",
+            "LANGFUSE_SECRET_KEY": "sk\n",
+            "LANGFUSE_BASE_URL": "https://langfuse.test",
+        }
+    )
+
+    assert given == {"public_key": "pk", "secret_key": "sk", "base_url": "https://langfuse.test"}
+
+
+def test_score_goes_to_the_trace_of_the_answer():
+    scores = []
+
+    class Client:
+        def create_score(self, **score):
+            scores.append(score)
+
+    Tracing(Client()).score("abc", "rising-methods", False, "names 0")
+    Tracing(Client()).score(None, "rising-methods", True, "")
+
+    assert scores == [
+        {
+            "trace_id": "abc",
+            "name": "rising-methods",
+            "value": 0.0,
+            "data_type": "BOOLEAN",
+            "comment": "names 0",
+        }
+    ]

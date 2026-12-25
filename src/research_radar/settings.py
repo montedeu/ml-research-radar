@@ -55,6 +55,13 @@ EXTRACTION_DAILY_MAX_PAPERS = 500
 # The agent (docs/adr/0006; its ceiling is CLAUDE.md's $5). Moving it to a stronger model is
 # the developer's decision.
 AGENT_MODEL = "claude-haiku-5-5"
+
+# USD per million tokens (input, output) for prompts up to AGENT_LONG_PROMPT_TOKENS; above that
+# the price is AGENT_LONG_PROMPT_FACTOR times higher.
+# Source: https://platform.claude.com/docs/en/models/haiku-5-5/overview
+AGENT_PRICES_USD_PER_MTOK = {"claude-haiku-5-5": (Decimal("0.10"), Decimal("0.50"))}
+AGENT_LONG_PROMPT_TOKENS = 100_000
+AGENT_LONG_PROMPT_FACTOR = 5
 # Haiku 5.5's default, stated so that a change of the default does not change the agent.
 AGENT_EFFORT = "medium"
 # Thinking counts toward it.

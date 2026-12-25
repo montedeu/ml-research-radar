@@ -25,6 +25,7 @@ from research_radar.agent import (
     Usage,
 )
 from research_radar.citations import Period
+from research_radar.tracing import Tracing
 
 AS_OF = "2026-12-24"
 LAST = {"date_from": "2026-09-26", "date_to": "2026-12-24"}
@@ -765,3 +766,20 @@ def test_results_are_asked_for_and_the_day_only_when_given(tmp_path):
     first, second = (json.loads(request.content) for request in agent.requests)
     assert first == {"question": "Вопрос q1?", "include_tool_results": True}
     assert second["as_of"] == "2026-12-24"
+
+
+def test_every_grade_is_sent_to_the_trace_of_its_answer(tmp_path):
+    class Scores(Tracing):
+        sent = []
+
+        def score(self, *score):
+            self.sent.append(score)
+
+    agent = Agent(ok(answer("LoRA растёт.", trace_id="t1")), ok(answer("DPO.", trace_id="t2")))
+
+    run(question_file(tmp_path), agent, repeats=2, tracing=Scores())
+
+    assert Scores.sent == [
+        ("t1", "q1", True, ""),
+        ("t2", "q1", False, "names 0 of the call's 1 entities, 1 expected"),
+    ]
