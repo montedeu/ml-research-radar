@@ -166,7 +166,8 @@ def test_answer_says_how_many_papers_match_and_how_many_are_in_the_list(client, 
     assert counts(limit=2) == (3, 2, 2)
     assert counts(entity="lora") == (1, 1, 1)
     assert counts(date_from="2030-01-01") == (0, 0, 0)
-    assert counts(category="cs.CV") == (0, 0, 0)
+    # Nothing was searched: no "0 papers" to report.
+    assert counts(category="cs.CV") == (None, 0, 0)
 
 
 def test_entity_in_any_spelling_finds_papers_of_the_current_run(client, world):

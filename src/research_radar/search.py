@@ -59,7 +59,7 @@ def canonical_names(connection: psycopg.Connection, form: str) -> list[str]:
 class SearchResult(BaseModel):
     header: ResponseHeader
     # Counted here, or a model reading the list counts it itself and is off by one or two.
-    total: int = 0  # papers that match, before `limit`
+    total: int | None = None  # papers that match, before `limit`; None when nothing was searched
     returned: int = 0  # papers in the list
     papers: list[PaperHit]
     # Why the list is empty, or the request was not run; None when papers were found.

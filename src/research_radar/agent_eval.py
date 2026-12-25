@@ -99,6 +99,8 @@ class Expect(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     calls_any: list[ExpectedCall] | None = Field(None, min_length=1)
+    # The same, needed only when the answer has statements: a plain refusal passes without.
+    calls_if_answered: list[ExpectedCall] | None = Field(None, min_length=1)
     names: int = 0  # entities of that call's result that the statements must name
     papers: int = 0  # papers of that call's result that the statements must cite
     months: int = 0  # months of that call's result whose count or share they must give
@@ -268,35 +270,44 @@ def counts_not_from_tools(answer: AgentAnswer) -> list[str]:
     return [*map(str, unknown), *dict.fromkeys(_ROUNDED.findall(_without_dates(text)))]
 
 
-# "34 статьи", "20 самых свежих статей"; not "5 из 1580 статей" nor "30 дней вышли статьи".
-_PAPER_COUNT = re.compile(
-    r"(?<![\w.,-])(\d+)"
-    r"(?:\s+(?!(?:из|of|in|and|и)\b|дн|день|недел|месяц|лет|год|раз|упомин|day|week|month|year|time)"
-    r"[^\W\d][\w-]*){0,2}"
-    r"\s+(?:стат(?:ья|ьи|ью|ей|ьям)|papers?|articles?)\b"
+# "34 статьи", "1 580 статей", "20 самых свежих статей", "Статей: 34"; not "5 из 1580 статей"
+# nor "30 дней вышли статьи".
+_PAPERS = r"(?:стат(?:ья|ьи|ью|ей|ьями|ьям|ьях)|papers?|articles?)\b"
+_NUMBER = r"\d{1,3}(?:[ ,\u00a0\u202f]\d{3})+(?!\d)|\d+"
+_NOT_PAPERS = (
+    r"(?:из|of|in|and|и|раза?|times?)\b|дн|день|сут|недел|месяц|лет|год|упомин|day|week|month|year"
 )
-# Fields that count papers. The lengths of lists and the limits are not among them.
-_COUNT_FIELDS = {"total", "returned", "mentions", "mentions_last", "mentions_previous"}
+_PAPER_COUNT = re.compile(
+    rf"(?<![\w.,-])({_NUMBER})(?:\s+(?!{_NOT_PAPERS})[^\W\d][\w.-]*){{0,3}}\s+{_PAPERS}"
+    rf"|{_PAPERS}\s*[:—–-]\s*({_NUMBER})(?!\w|\.\d)"
+)
+# Fields that count papers. The lengths of lists and the limits are not among them, and the
+# total of any tool but the search counts entities.
+_COUNT_FIELDS = {"mentions", "mentions_last", "mentions_previous"}
 _COUNT_FIELDS |= {"papers", "papers_last", "papers_previous"}
 
 
-def _count_fields(value: Any) -> Iterator[int]:
+def _count_fields(value: Any, fields: set[str]) -> Iterator[int]:
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in _COUNT_FIELDS and isinstance(item, int):
+            if key in fields and isinstance(item, int):
                 yield item
             else:
-                yield from _count_fields(item)
+                yield from _count_fields(item, fields)
     elif isinstance(value, list):
         for item in value:
-            yield from _count_fields(item)
+            yield from _count_fields(item, fields)
 
 
 def paper_counts_not_from_tools(answer: AgentAnswer) -> list[str]:
-    known = {n for call in answer.tool_calls for n in _count_fields(call.result)}
+    known: set[int] = set()
+    for call in answer.tool_calls:
+        searched = {"total", "returned"} if call.tool == "search_papers" else set()
+        known.update(_count_fields(call.result, _COUNT_FIELDS | searched))
     text = "\n".join([*(s.text for s in answer.statements), answer.limitation or ""])
-    written = _PAPER_COUNT.findall(_plain(_without_dates(text)))
-    return [n for n in dict.fromkeys(written) if int(n) not in known]
+    found = _PAPER_COUNT.findall(_plain(_without_dates(text)))
+    written = dict.fromkeys(int(re.sub(r"\D", "", before or after)) for before, after in found)
+    return [str(number) for number in written if number not in known]
 
 
 def _months_given(months: list[dict], text: str) -> int:
@@ -392,12 +403,13 @@ def grade(answer: AgentAnswer, expect: Expect) -> list[str]:
         reasons.append("the data was not gathered completely")
 
     results = []
-    if expect.calls_any:
+    expected_calls = expect.calls_any or (expect.calls_if_answered if answer.statements else None)
+    if expected_calls:
         needed = max(expect.names, expect.papers)
         fitting = [
             call
             for call in answer.tool_calls
-            if any(expected.fits(call) for expected in expect.calls_any)
+            if any(expected.fits(call) for expected in expected_calls)
             # A call that asked for less than the question needs would lower the bar.
             and (_whole(call.arguments.get("limit")) or needed) >= needed
         ]

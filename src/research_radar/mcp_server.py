@@ -139,7 +139,8 @@ def search_papers(
     day of calculation (default: yesterday, UTC); papers dated after it are left out and the
     processed history ends no later. Papers come best text match first, then newest first.
 
-    `total` is how many papers match, `returned` how many of them are in the list. Each
+    `total` is how many papers match (null when nothing was searched), `returned` how many
+    of them are in the list. Each
     paper has its arXiv id, title, date and link. The answer starts with a header: the
     date of calculation, the extraction run, the processed history's end, the dictionary's
     date and the service's caveats. An empty list comes with `message` saying why. A

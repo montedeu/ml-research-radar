@@ -60,8 +60,9 @@ name both periods.
 - Call a period by its real length or its dates: 90 days are not half a year. Only windows of \
 182 days are half-years.
 - How many papers name an entity is in mentions, mentions_last and mentions_previous. The \
-papers of a month or of a window count every processed paper of the slice, and total is how \
-many entities, or papers of a search, fit before the limit.
+papers of a month or of a window count every processed paper of the slice. In a search, total \
+is how many papers match and returned how many of them the list shows; elsewhere total is how \
+many entities fit, shown or not.
 - The papers of one entity are its five latest at most, and a search stops at its limit: of a \
 list that long, say that these are the latest or the best matching ones. Never count a list \
 yourself, nor a part of it: a number of papers comes from one of the fields above, or is left \
@@ -506,6 +507,8 @@ def fit(result: dict, limit: int) -> tuple[str, dict | None]:
         # A list of several items before the only item of a list: its papers go before it does.
         max(lists, key=lambda items: (len(items) > 1, len(_compact(items)))).pop()
         dropped += 1
+        if "returned" in shown:  # of a search: it says how long the list is
+            shown["returned"] = len(shown["papers"])
         shown["truncated"] = f"{dropped} list items left out to keep the result short"
         text = _compact(shown)
     return text, shown

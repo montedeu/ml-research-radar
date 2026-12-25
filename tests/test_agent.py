@@ -625,6 +625,18 @@ def test_long_result_is_cut_and_marked_and_what_was_cut_is_not_evidence():
         assert (item["arxiv_id"] in text) == (item in shown["papers"])
 
 
+def test_shortened_search_says_how_many_papers_are_left():
+    papers = [{"arxiv_id": f"2612.{n:05}", "title": "A title " * 10} for n in range(100)]
+    result = {"header": {}, "total": 340, "returned": 100, "papers": papers}
+
+    text, shown = agent.fit(result, 5000)
+
+    assert 0 < len(shown["papers"]) < 100
+    assert shown["returned"] == len(shown["papers"]) == json.loads(text)["returned"]
+    assert shown["total"] == 340
+    assert result["returned"] == 100
+
+
 def test_paper_cut_from_a_result_cannot_be_cited(paper, monkeypatch):
     # Room for the header, the windows and some of LoRA's five papers, not all of them.
     monkeypatch.setattr(agent, "AGENT_MAX_RESULT_CHARS", 1200)

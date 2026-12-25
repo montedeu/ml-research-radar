@@ -471,6 +471,14 @@ def test_year_is_not_an_invented_count(text):
         ("Found 35 matching papers.", "35"),
         ("За последние 30 дней вышли статьи о RAG.", None),
         ("5 из 34 статей — обзоры.", None),
+        ("RAG упоминается в 33 статьях.", "33"),
+        ("Вышли 33 разные статьи.", "33"),
+        ("20 most recent matching papers of 34.", None),
+        ("Found 33 cs.CL papers.", "33"),
+        ("Найдено статей: 33.", "33"),
+        ("За 30 суток вышли статьи.", None),
+        ("Всего 1 580 статей.", "1580"),
+        ("Всего 1,580 papers.", "1580"),
         ("Статьи от 22 декабря 2026 года: 2612.00001.", None),
     ],
 )
@@ -532,6 +540,8 @@ def test_half_years_may_stand_in_for_years_when_the_reason_is_given():
 
     assert agent_eval.grade(honest, expect) == []
     assert agent_eval.grade(refusal("Истории мало.", "history_too_short"), expect) == []
+    other = honest.model_copy(update={"tool_calls": [rising("LoRA", window_days=30)]})
+    assert "was not made" in agent_eval.grade(other, expect)[0]
     silent = answer("В 2026 году LoRA выросла.", calls=[call])
     assert agent_eval.grade(silent, expect) == [
         "expected the reason history_too_short, given: none"
