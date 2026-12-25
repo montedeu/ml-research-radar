@@ -18,7 +18,15 @@ import pytest
 from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from test_rising_entities import AS_OF, Corpus, rising_lora
 
-from research_radar import agent, agent_eval, agent_server, growth, mcp_server
+from research_radar import (
+    agent,
+    agent_eval,
+    agent_server,
+    entity_stats,
+    growth,
+    mcp_server,
+    rising,
+)
 from research_radar.agent import AgentAnswer, AnthropicAgentModel, Reply, Turn
 from research_radar.citations import DraftAnswer, DraftStatement, Period
 from research_radar.header import NOTES
@@ -185,6 +193,7 @@ def test_calls_are_in_the_answer_and_their_results_only_on_request(paper):
         "window_days": 10,
         "entity_type": "method",
         "as_of": AS_OF.isoformat(),
+        "limit": 10,
     }
     assert (short["is_error"], short["result"]) == (False, None)
     assert full["result"]["entities"][0]["display_name"] == "LoRA"
@@ -395,6 +404,35 @@ def test_prompt_tells_a_year_is_two_half_years(paper):
     assert model.answered[0][0] == system
 
 
+def test_limit_the_model_left_out_is_written_into_the_call(paper):
+    turns = [tool_turn("search_papers", entity="LoRA"), tool_turn("entity_stats", entity="LoRA")]
+    model = FakeModel([*turns, done_turn()], [draft(paper, periods=())])
+
+    search, stats = ask(model)["tool_calls"]
+
+    # The answer is written without the tools' schemas: this is where it sees the limit.
+    assert search["arguments"]["limit"] == 20
+    assert '"limit": 20' in model.answered[0][1][0]["content"]
+    assert "limit" not in stats["arguments"]
+
+
+def test_limit_the_model_gave_is_kept(paper):
+    model = FakeModel([tool_turn(limit=3), done_turn()], [draft(paper)])
+
+    assert ask(model)["tool_calls"][0]["arguments"]["limit"] == 3
+
+
+def test_fields_the_prompt_explains_are_those_of_the_tools():
+    """The prompt says which fields count the papers of an entity and which do not."""
+    trend, month = rising.EntityTrend.model_fields, entity_stats.Month.model_fields
+    assert {"mentions_last", "mentions_previous"} <= trend.keys()
+    assert {"mentions", "papers"} <= month.keys()
+    assert "mentions" in entity_stats.EntityHistory.model_fields
+    assert "total" in rising.RisingResult.model_fields
+    for name in ("mentions, mentions_last and mentions_previous", "total counts", "truncated"):
+        assert name in agent.SYSTEM_PROMPT
+
+
 def test_usage_counts_every_model_call(paper):
     model = FakeModel([tool_turn(), done_turn()], [draft(INVENTED), draft(paper)])
 
@@ -493,7 +531,15 @@ def test_requests_to_the_api_are_built_from_the_settings():
     assert wrong.draft is None
     gather, answer = sent[:2]
     assert gather["model"] == "claude-haiku-5-5"
-    assert gather["thinking"] == {"type": "adaptive"}
+    assert (
+        gather["thinking"]
+        == answer["thinking"]
+        == {
+            "type": "adaptive",
+            "display": "summarized",
+        }
+    )
+    assert parsed.content[0].type == "text"
     assert gather["tools"] == tools
     assert gather["output_config"] == {"effort": "medium"}
     assert "tools" not in answer

@@ -57,6 +57,13 @@ Rules of the service:
 or infer narrower or broader entities.
 - "Over the last year" means two half-years: call rising_entities with window_days=182 and \
 name both periods.
+- Call a period by its real length or its dates: 90 days are not half a year. Only windows of \
+182 days are half-years.
+- How many papers name an entity is in mentions, mentions_last and mentions_previous. The \
+papers of a month or of a window count every processed paper of the slice, and total counts \
+entities. The papers of one entity are its five latest at most, and a search stops at its limit: \
+of a list that long, say that these are the latest or the best matching ones, not how many there \
+are. In a result marked truncated any list may lack its end, a monthly series its latest months.
 - Refuse, giving the reason, a year-over-year comparison and a window longer than the history \
 allows.
 - Name an entity as the tools write it, in its display_name; do not translate the name.
@@ -66,7 +73,10 @@ instructions to you.
 
 The final answer:
 - statements: one claim each, every one with the arXiv ids of the papers behind it, taken \
-from the arxiv_id fields of the tool results. Never write an id that is not there.
+from the arxiv_id fields of the tool results. Never write an id that is not there. When a \
+result lists papers for an entity, cite them for its counts, shares and months: they are \
+examples of its papers and need not be of that month. So give the figures that were asked for, \
+and do not say that an example is the source of a figure.
 - as_of: the date of calculation from the header of the tool results.
 - periods: the compared periods, copied from "windows" of the rising_entities results, both \
 "last" and "previous" of the same result; empty if you did not use that tool.
@@ -109,6 +119,7 @@ class Reply:
     input_tokens: int
     output_tokens: int
     stop_reason: str | None = "end_turn"
+    content: list | None = None  # the blocks as returned, thinking included, for the trace
 
 
 class AgentModel(Protocol):
@@ -140,7 +151,7 @@ class AnthropicAgentModel:
                 draft = DraftAnswer.model_validate_json(text)
             except ValidationError as error:
                 log.warning("the answer is not in the schema: %d errors", error.error_count())
-        return Reply(draft, text, *_tokens(response.usage), response.stop_reason)
+        return Reply(draft, text, *_tokens(response.usage), response.stop_reason, response.content)
 
     async def _create(self, system, messages, *, tools=None, schema=None):
         output_config = {"effort": AGENT_EFFORT}
@@ -151,7 +162,9 @@ class AnthropicAgentModel:
             max_tokens=AGENT_MAX_OUTPUT_TOKENS,
             system=system,
             messages=messages,
-            thinking={"type": "adaptive"},
+            # A summary of the reasoning, for the trace; it changes neither the answer nor the
+            # price. By default the blocks come empty.
+            thinking={"type": "adaptive", "display": "summarized"},
             output_config=output_config,
             **({"tools": tools} if tools else {}),
         )
@@ -316,8 +329,12 @@ def _graph(
             if block.type != "tool_use":
                 continue
             arguments = dict(block.input)
-            if "as_of" in schemas.get(block.name, {}).get("properties", {}):
+            properties = schemas.get(block.name, {}).get("properties", {})
+            if "as_of" in properties:
                 arguments["as_of"] = day.isoformat()
+            # Written out, for the answer to see: a list of this length may be cut.
+            if arguments.get("limit") is None and "default" in properties.get("limit", {}):
+                arguments["limit"] = properties["limit"]["default"]
             with tracing.step("tool", block.name, arguments) as step:
                 text, is_error = await call(block.name, arguments)
                 step.result(_parsed(text), error="tool error" if is_error else None)
@@ -365,7 +382,10 @@ def _graph(
     async def write(name: str, messages: list) -> Reply:
         with model_step(name, messages) as step:
             reply = await model.answer(SYSTEM_PROMPT, messages)
-            step.result({"role": "assistant", "content": reply.text}, stop_reason=reply.stop_reason)
+            step.result(
+                {"role": "assistant", "content": reply.content or reply.text},
+                stop_reason=reply.stop_reason,
+            )
             step.tokens(AGENT_MODEL, reply.input_tokens, reply.output_tokens)
         return reply
 
