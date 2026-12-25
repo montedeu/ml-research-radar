@@ -106,6 +106,7 @@ def wizard(tmp_path):
                     "FAKE_SECRETS": str(secrets),
                     "GCP_PROJECT_ID": "test-project",
                     "GCP_RUNTIME_SA": "radar-runtime@test-project.iam.gserviceaccount.com",
+                    "GCP_AGENT_SA": "radar-agent@test-project.iam.gserviceaccount.com",
                     **env,
                 },
             )
@@ -162,6 +163,17 @@ def test_distinct_keys_are_stored(wizard):
     assert "of its own" not in out
     assert "same key" not in out
     assert "not compared" not in out
+
+
+def test_each_key_is_readable_only_by_the_account_that_spends_it(wizard):
+    wizard.run(EXTRACTION, AGENT)
+
+    bindings = [line for line in wizard.argv_log().splitlines() if "add-iam-policy-binding" in line]
+    readers = {EXTRACTION_SECRET: "radar-runtime@", AGENT_SECRET: "radar-agent@"}
+    assert len(bindings) == 2
+    for secret, reader in readers.items():
+        (line,) = [line for line in bindings if secret in line]
+        assert f"serviceAccount:{reader}" in line
 
 
 def test_both_kept_and_equal_warns(wizard):
