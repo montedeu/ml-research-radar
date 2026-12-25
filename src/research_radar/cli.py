@@ -4,6 +4,7 @@ import argparse
 import logging
 import shlex
 from datetime import date
+from functools import cache
 from pathlib import Path
 
 from research_radar.frequencies import DEFAULT_CATEGORY, DEFAULT_EXAMPLES, DEFAULT_LIMIT
@@ -12,10 +13,11 @@ COMMANDS = {
     "migrate": "apply schema migrations up to the latest",
     "load-synonyms": "load the synonym dictionary file into the database, recording a version",
     "collect": "store the papers arXiv published or revised since the last run",
-    "daily": "collect, then collect the sent batches and send the new papers to extraction",
+    "daily": "collect, once a week reread, then collect the sent batches and send new papers",
     "extract": "the extraction step of the daily job alone: no request to arXiv",
     "coverage": "compare the stored papers of past days with arXiv's answer; stores nothing",
     "backfill": "store the history of every slice, resuming where it stopped",
+    "reread": "read the last 90 days again, for the papers arXiv published late",
     "check-jobs": "fail unless a collection job could start (no request to arXiv)",
     "frequencies": "write the shares of the top entities of an extraction run to a Markdown file",
     "full-run": "estimate and, with --confirm, send the whole history to extraction (paid)",
@@ -227,11 +229,16 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import collect, daily_extraction, extraction
         from research_radar.settings import EXTRACTION_DAILY_MAX_PAPERS
 
+        # One client for both steps that read arXiv: its budget of 429 waits is per client,
+        # and two of them would not leave the extraction enough of the task's 60 minutes.
+        # Built by the first step that needs it, so a failure stays inside that step.
+        arxiv = cache(collect.ArxivClient)
         # Each step has its own row in the run log and its own try: a failure of one must
         # not keep the other from running.
         failed = False
         steps = (
-            lambda: collect.run(max_papers=args.max_papers),
+            lambda: collect.run(client=arxiv(), max_papers=args.max_papers),
+            lambda: collect.run_reread_if_due(client=arxiv()),
             lambda: daily_extraction.run(
                 client_factory=extraction.AnthropicModelClient,
                 max_papers=args.max_extract_papers or EXTRACTION_DAILY_MAX_PAPERS,
@@ -269,6 +276,10 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import collect
 
         collect.run_backfill()
+    elif args.command == "reread":
+        from research_radar import collect
+
+        collect.run_reread()
     elif args.command == "frequencies":
         from research_radar import database, frequencies
 

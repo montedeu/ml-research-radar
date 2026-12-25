@@ -330,6 +330,7 @@ def test_daily_command_runs_extraction_after_a_failed_collection(
 ):
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setattr(collect, "ArxivClient", BrokenArxiv)
+    monkeypatch.setattr(collect, "REREAD_WEEKDAYS", ())  # the same rows on any weekday
     model = FakeModel()
     monkeypatch.setattr(extraction, "AnthropicModelClient", lambda: model)
 
@@ -349,6 +350,7 @@ def test_daily_command_runs_collection_when_extraction_fails(
 ):
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setattr(collect, "ArxivClient", lambda: fake_arxiv)
+    monkeypatch.setattr(collect, "REREAD_WEEKDAYS", ())  # the same rows on any weekday
 
     def no_key():
         raise RuntimeError("no API key")
@@ -395,6 +397,7 @@ def test_daily_command_exits_cleanly_when_the_key_is_missing(
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     monkeypatch.setattr(collect, "ArxivClient", lambda: fake_arxiv)
+    monkeypatch.setattr(collect, "REREAD_WEEKDAYS", ())  # the same rows on any weekday
 
     cli.main(["daily"])
 
@@ -484,6 +487,7 @@ def test_without_a_key_a_waiting_batch_skips_the_step_and_the_command_exits_clea
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     monkeypatch.setattr(collect, "ArxivClient", lambda: fake_arxiv)
+    monkeypatch.setattr(collect, "REREAD_WEEKDAYS", ())  # the same rows on any weekday
 
     cli.main(["daily"])
 
