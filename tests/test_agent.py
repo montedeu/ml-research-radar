@@ -193,6 +193,7 @@ def test_calls_are_in_the_answer_and_their_results_only_on_request(paper):
         "window_days": 10,
         "entity_type": "method",
         "as_of": AS_OF.isoformat(),
+        "limit": 10,
     }
     assert (short["is_error"], short["result"]) == (False, None)
     assert full["result"]["entities"][0]["display_name"] == "LoRA"
@@ -401,6 +402,24 @@ def test_prompt_tells_a_year_is_two_half_years(paper):
     assert "two half-years" in system
     assert "window_days=182" in system
     assert model.answered[0][0] == system
+
+
+def test_limit_the_model_left_out_is_written_into_the_call(paper):
+    turns = [tool_turn("search_papers", entity="LoRA"), tool_turn("entity_stats", entity="LoRA")]
+    model = FakeModel([*turns, done_turn()], [draft(paper, periods=())])
+
+    search, stats = ask(model)["tool_calls"]
+
+    # The answer is written without the tools' schemas: this is where it sees the limit.
+    assert search["arguments"]["limit"] == 20
+    assert '"limit": 20' in model.answered[0][1][0]["content"]
+    assert "limit" not in stats["arguments"]
+
+
+def test_limit_the_model_gave_is_kept(paper):
+    model = FakeModel([tool_turn(limit=3), done_turn()], [draft(paper)])
+
+    assert ask(model)["tool_calls"][0]["arguments"]["limit"] == 3
 
 
 def test_fields_the_prompt_explains_are_those_of_the_tools():

@@ -61,8 +61,9 @@ name both periods.
 182 days are half-years.
 - How many papers name an entity is in mentions, mentions_last and mentions_previous. The \
 papers of a month or of a window count every processed paper of the slice, and total counts \
-entities. A list of papers as long as its limit, or marked truncated, is a part: say that these \
-are the latest or the best matching ones, not how many there are.
+entities. The papers of one entity are its five latest at most, and a search stops at its limit: \
+of a list that long, say that these are the latest or the best matching ones, not how many there \
+are. In a result marked truncated any list may lack its end, a monthly series its latest months.
 - Refuse, giving the reason, a year-over-year comparison and a window longer than the history \
 allows.
 - Name an entity as the tools write it, in its display_name; do not translate the name.
@@ -328,8 +329,12 @@ def _graph(
             if block.type != "tool_use":
                 continue
             arguments = dict(block.input)
-            if "as_of" in schemas.get(block.name, {}).get("properties", {}):
+            properties = schemas.get(block.name, {}).get("properties", {})
+            if "as_of" in properties:
                 arguments["as_of"] = day.isoformat()
+            # Written out, for the answer to see: a list of this length may be cut.
+            if arguments.get("limit") is None and "default" in properties.get("limit", {}):
+                arguments["limit"] = properties["limit"]["default"]
             with tracing.step("tool", block.name, arguments) as step:
                 text, is_error = await call(block.name, arguments)
                 step.result(_parsed(text), error="tool error" if is_error else None)
