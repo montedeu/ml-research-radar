@@ -17,6 +17,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -31,20 +32,19 @@ from research_radar.agent import (
 from research_radar.citations import LimitationReason, bare_id, ids_in_text
 from research_radar.normalize import normal_form
 from research_radar.settings import (
+    AGENT_LONG_PROMPT_FACTOR,
+    AGENT_LONG_PROMPT_TOKENS,
     AGENT_MAX_OUTPUT_TOKENS,
     AGENT_MAX_TOOL_ROUNDS,
     AGENT_MODEL,
+    AGENT_PRICES_USD_PER_MTOK,
     HISTORY_START,
 )
+from research_radar.tracing import DEVELOPMENT, PRODUCTION, Tracing, from_environment
 
 QUESTIONS_PATH = Path(__file__).parent / "data" / "agent_questions.json"
 
-# USD per million tokens (input, output) for prompts up to 100,000 tokens; above that the
-# price is LONG_PROMPT_FACTOR times higher. A model that is not here cannot be estimated.
-# Source: https://platform.claude.com/docs/en/models/haiku-5-5/overview
-PRICES_USD_PER_MTOK = {"claude-haiku-5-5": (Decimal("0.10"), Decimal("0.50"))}
-ASSUMED_PROMPT_TOKENS = 100_000
-LONG_PROMPT_FACTOR = 5
+# The estimate assumes the longest prompt of the lower price; it is not counted.
 # Every tool round, then the answer and its fix.
 MAX_MODEL_CALLS = AGENT_MAX_TOOL_ROUNDS + 2
 
@@ -450,7 +450,7 @@ def _ask(
 
 
 def _cost(calls: int, input_tokens: int, output_tokens: int) -> Decimal:
-    input_price, output_price = PRICES_USD_PER_MTOK[AGENT_MODEL]
+    input_price, output_price = AGENT_PRICES_USD_PER_MTOK[AGENT_MODEL]
     return calls * (input_tokens * input_price + output_tokens * output_price) / Decimal(10**6)
 
 
@@ -458,13 +458,13 @@ def _spent_on(usage: Usage) -> Decimal:
     """What one answer cost, not less. `usage` sums its model calls: when the sum is over
     the boundary of the long price, which call passed it is not known."""
     cost = _cost(1, usage.input_tokens, usage.output_tokens)
-    return cost * (LONG_PROMPT_FACTOR if usage.input_tokens > ASSUMED_PROMPT_TOKENS else 1)
+    return cost * (AGENT_LONG_PROMPT_FACTOR if usage.input_tokens > AGENT_LONG_PROMPT_TOKENS else 1)
 
 
 def _request_estimate() -> Decimal:
     """Of one request, from the agent's limits: an estimate, since nothing caps the prompt
     in tokens."""
-    return _cost(MAX_MODEL_CALLS, ASSUMED_PROMPT_TOKENS, AGENT_MAX_OUTPUT_TOKENS)
+    return _cost(MAX_MODEL_CALLS, AGENT_LONG_PROMPT_TOKENS, AGENT_MAX_OUTPUT_TOKENS)
 
 
 def _print_plan(questions: list[Question], repeats: int, max_usd: Decimal) -> None:
@@ -474,9 +474,9 @@ def _print_plan(questions: list[Question], repeats: int, max_usd: Decimal) -> No
     print(f"\n{requests} requests ({len(questions)} questions, {repeats} times each).")
     print(
         f"Estimate: ${requests * _request_estimate():.2f} with {AGENT_MODEL}, at"
-        f" {MAX_MODEL_CALLS} model calls a request, each with {ASSUMED_PROMPT_TOKENS:,} input"
+        f" {MAX_MODEL_CALLS} model calls a request, each with {AGENT_LONG_PROMPT_TOKENS:,} input"
         f" and {AGENT_MAX_OUTPUT_TOKENS:,} output tokens. The prompt size is assumed, not"
-        f" counted; a longer prompt costs {LONG_PROMPT_FACTOR} times more. The run stops at"
+        f" counted; a longer prompt costs {AGENT_LONG_PROMPT_FACTOR} times more. The run stops at"
         f" --max-usd {max_usd:.2f}."
     )
 
@@ -487,6 +487,8 @@ def _evaluate(
     repeats: int,
     max_usd: Decimal,
     log: Callable[[dict], None],
+    tracing: Tracing,
+    environment: str,
     ask: Callable[[dict], AgentAnswer | Failure],
 ) -> bool:
     """Ask and print question by question; the summary is printed however the run ends."""
@@ -524,6 +526,13 @@ def _evaluate(
                         reasons = grade(answer, question.expect)
                     except Exception as error:  # the answer is paid for: keep it and go on
                         reasons = [f"could not be graded: {type(error).__name__}: {error}"]
+                    tracing.score(
+                        answer.trace_id,
+                        question.id,
+                        not reasons,
+                        "; ".join(reasons),
+                        environment=environment,
+                    )
                     if not question.expect.only_counts_of_tools:
                         doubtful = counts_not_from_tools(answer)
                 outcomes.append(not reasons)
@@ -537,6 +546,7 @@ def _evaluate(
             passed += all(outcomes)
             print(f"{question.id}: {'passed' if all(outcomes) else 'FAILED'}", flush=True)
     finally:
+        anyio.run(tracing.send)
         _print_summary(answers, spent, unanswered)
         print(f"Passed {passed} of {len(questions)} questions, {repeats} times each.")
         if finished < len(questions):
@@ -592,10 +602,11 @@ def run(
     client: httpx.Client | None = None,
     sleep: Callable[[float], None] = time.sleep,
     environ: Mapping[str, str] = os.environ,
+    tracing: Tracing | None = None,
 ) -> bool:
     """`radar agent-eval`. False when a question failed; True also for a plan alone.
     Raises EvalError when the set cannot be run."""
-    if AGENT_MODEL not in PRICES_USD_PER_MTOK:
+    if AGENT_MODEL not in AGENT_PRICES_USD_PER_MTOK:
         raise EvalError(f"no price for {AGENT_MODEL}: add it before running the paid set")
     _check_url(url)
     if not 1 <= repeats <= MAX_REPEATS:
@@ -631,12 +642,17 @@ def run(
             out.open("x").close()  # before anything is paid for
         except OSError as error:
             raise EvalError(f"--out {out}: {error.strerror}") from error
+    tracing = tracing or from_environment(environ)
     with client or httpx.Client() as http:
-        return _evaluate(
+        passed = _evaluate(
             questions,
             as_of,
             repeats,
             max_usd,
             log,
+            tracing,
+            # Only an agent on this machine may be asked over http (_check_url).
+            PRODUCTION if url.lower().startswith("https:") else DEVELOPMENT,
             lambda body: _ask(http, url, token, body, sleep),
         )
+    return passed

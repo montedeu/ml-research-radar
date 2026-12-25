@@ -429,6 +429,21 @@ def test_each_service_runs_on_its_own_account(tmp_path, name, account):
     assert f"--service-account {account} " in deploy_call(calls)
 
 
+def test_agent_gets_the_langfuse_keys_only_once_they_are_configured(tmp_path):
+    keys = {"LANGFUSE_PUBLIC_KEY": "pk-1", "LANGFUSE_BASE_URL": "https://langfuse.test"}
+
+    def deployed(**environment):
+        code, calls, _ = run_step(tmp_path, DEPLOY_STEPS[1], SERVICE=SERVING, **environment)
+        return code, "".join(call for call in calls if call.startswith("run deploy "))
+
+    _, without = deployed()
+    assert "LANGFUSE" not in without and "MCP_TOKEN=mcp-token:latest" in without
+    _, given = deployed(**keys)
+    assert "LANGFUSE_PUBLIC_KEY=pk-1,LANGFUSE_BASE_URL=https://langfuse.test" in given
+    assert "MCP_TOKEN=mcp-token:latest,LANGFUSE_SECRET_KEY=langfuse-secret-key:latest" in given
+    assert deployed(LANGFUSE_PUBLIC_KEY="pk-1") == (1, "")
+
+
 def test_agent_is_not_deployed_on_the_default_account(tmp_path):
     code, calls, _ = run_step(tmp_path, DEPLOY_STEPS[1], SERVICE=SERVING, AGENT_SA="")
 

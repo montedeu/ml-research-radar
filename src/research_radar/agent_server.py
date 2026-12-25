@@ -19,13 +19,14 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
-from research_radar.agent import AgentModel, AnthropicAgentModel, answer_question
+from research_radar.agent import AgentAnswer, AgentModel, AnthropicAgentModel, answer_question
 from research_radar.bearer import HEALTH_PATH, BearerToken
 from research_radar.settings import (
     AGENT_MAX_QUESTION_CHARS,
     AGENT_QUESTION_TIMEOUT_SECONDS,
     AGENT_REQUESTS_PER_MINUTE,
 )
+from research_radar.tracing import Tracing, from_environment
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +77,15 @@ class MinuteLimit:
         return None
 
 
+def as_text(answer: AgentAnswer) -> str:
+    """The answer as a person reads it, for the list of traces."""
+    lines = [
+        f"{statement.text} [{', '.join(c.arxiv_id for c in statement.citations)}]"
+        for statement in answer.statements
+    ]
+    return "\n".join([*lines, *([answer.limitation] if answer.limitation else [])])
+
+
 def application(
     *,
     model: AgentModel,
@@ -84,7 +94,9 @@ def application(
     token: str,
     http_client_factory: Callable[[dict[str, str]], httpx2.AsyncClient] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    tracing: Tracing | None = None,
 ) -> ASGIApp:
+    tracing = tracing or Tracing()
     if not token:
         raise SystemExit("AGENT_TOKEN is not set; the agent does not start without one")
     limit = MinuteLimit(AGENT_REQUESTS_PER_MINUTE, clock)
@@ -113,7 +125,17 @@ def application(
             )
         try:
             # Cancels the graph, so that no further model call follows.
-            with anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline:
+            with (
+                tracing.step(
+                    "agent",
+                    "answer-question",
+                    asked.question,
+                    # The question set asks for the results: its traces can be told apart.
+                    metadata={"with_tool_results": asked.include_tool_results},
+                ) as step,
+                # Inside the step, which then records a timeout and not a cancellation.
+                anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline,
+            ):
                 answer = await answer_question(
                     asked.question,
                     as_of=asked.as_of,
@@ -121,6 +143,14 @@ def application(
                     mcp_url=mcp_url,
                     mcp_token=mcp_token,
                     http_client_factory=http_client_factory,
+                    tracing=tracing,
+                )
+                answer.trace_id = step.trace_id
+                step.result(
+                    as_text(answer),
+                    **answer.model_dump(
+                        mode="json", exclude={"statements", "limitation", "tool_calls"}
+                    ),
                 )
         except Exception as error:
             log.exception("a question could not be answered")
@@ -132,6 +162,8 @@ def application(
             while isinstance(error, BaseExceptionGroup):
                 error = error.exceptions[0]
             return JSONResponse({"error": type(error).__name__}, status_code=502)
+        finally:
+            await tracing.send()
         content = answer.model_dump(mode="json")
         if not asked.include_tool_results:
             for call in content["tool_calls"]:
@@ -158,6 +190,7 @@ def serve() -> None:
         mcp_url=os.environ["MCP_URL"],
         mcp_token=os.environ["MCP_TOKEN"],
         token=os.environ["AGENT_TOKEN"],
+        tracing=from_environment(),
     )
     # Cloud Run sets K_SERVICE; anywhere else only this machine can reach the agent.
     host = "0.0.0.0" if os.environ.get("K_SERVICE") else "127.0.0.1"
