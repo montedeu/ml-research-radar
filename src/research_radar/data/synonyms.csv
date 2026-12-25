@@ -1,6 +1,8 @@
 normal_form,canonical_name
 absa,Aspect-Based Sentiment Analysis
 aspect based sentiment analysis,Aspect-Based Sentiment Analysis
+asr,Automatic Speech Recognition
+automatic speech recognition,Automatic Speech Recognition
 bpe,Byte Pair Encoding
 byte pair encoding,Byte Pair Encoding
 centered kernel alignment,Centered Kernel Alignment
