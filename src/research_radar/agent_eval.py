@@ -106,6 +106,9 @@ class Expect(BaseModel):
     reasons_any: list[LimitationReason] | None = Field(None, min_length=1)
     # Every count written in the answer must be in a tool result: nothing is added up.
     only_counts_of_tools: bool = False
+    # Every number of papers must be a count the tools gave: a list counted by the model is
+    # often off by one or two.
+    paper_counts_of_tools: bool = False
 
     @model_validator(mode="after")
     def _checks_something(self) -> "Expect":
@@ -265,6 +268,37 @@ def counts_not_from_tools(answer: AgentAnswer) -> list[str]:
     return [*map(str, unknown), *dict.fromkeys(_ROUNDED.findall(_without_dates(text)))]
 
 
+# "34 статьи", "20 самых свежих статей"; not "5 из 1580 статей" nor "30 дней вышли статьи".
+_PAPER_COUNT = re.compile(
+    r"(?<![\w.,-])(\d+)"
+    r"(?:\s+(?!(?:из|of|in|and|и)\b|дн|день|недел|месяц|лет|год|раз|упомин|day|week|month|year|time)"
+    r"[^\W\d][\w-]*){0,2}"
+    r"\s+(?:стат(?:ья|ьи|ью|ей|ьям)|papers?|articles?)\b"
+)
+# Fields that count papers. The lengths of lists and the limits are not among them.
+_COUNT_FIELDS = {"total", "returned", "mentions", "mentions_last", "mentions_previous"}
+_COUNT_FIELDS |= {"papers", "papers_last", "papers_previous"}
+
+
+def _count_fields(value: Any) -> Iterator[int]:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _COUNT_FIELDS and isinstance(item, int):
+                yield item
+            else:
+                yield from _count_fields(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _count_fields(item)
+
+
+def paper_counts_not_from_tools(answer: AgentAnswer) -> list[str]:
+    known = {n for call in answer.tool_calls for n in _count_fields(call.result)}
+    text = "\n".join([*(s.text for s in answer.statements), answer.limitation or ""])
+    written = _PAPER_COUNT.findall(_plain(_without_dates(text)))
+    return [n for n in dict.fromkeys(written) if int(n) not in known]
+
+
 def _months_given(months: list[dict], text: str) -> int:
     """How many of the months have their mentions or their share in the text. Each figure
     written stands for one month; whether it stands beside the right one is not checked."""
@@ -390,6 +424,8 @@ def grade(answer: AgentAnswer, expect: Expect) -> list[str]:
     if expect.reasons_any and not set(expect.reasons_any) & set(answer.limitation_reasons):
         given = ", ".join(answer.limitation_reasons) or "none"
         reasons.append(f"expected the reason {' or '.join(expect.reasons_any)}, given: {given}")
+    if expect.paper_counts_of_tools and (miscounted := paper_counts_not_from_tools(answer)):
+        reasons.append(f"numbers of papers that no tool gave: {', '.join(miscounted)}")
     if expect.only_counts_of_tools and (invented := counts_not_from_tools(answer)):
         reasons.append(f"counts that no tool returned: {', '.join(invented)}")
     return reasons

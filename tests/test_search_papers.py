@@ -157,6 +157,18 @@ def test_papers_without_a_filter_come_newest_first(client, world):
     assert ids(found(client, limit=2)) == ["2512.00003", "2511.00002"]
 
 
+def test_answer_says_how_many_papers_match_and_how_many_are_in_the_list(client, world):
+    def counts(**request):
+        result = found(client, **request)
+        return result["total"], result["returned"], len(ids(result))
+
+    assert counts() == (3, 3, 3)
+    assert counts(limit=2) == (3, 2, 2)
+    assert counts(entity="lora") == (1, 1, 1)
+    assert counts(date_from="2030-01-01") == (0, 0, 0)
+    assert counts(category="cs.CV") == (0, 0, 0)
+
+
 def test_entity_in_any_spelling_finds_papers_of_the_current_run(client, world):
     for spelling in [RAG, "retrieval augmented generation", "RAG", "rags"]:
         assert ids(found(client, entity=spelling)) == ["2511.00001"], spelling

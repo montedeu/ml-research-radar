@@ -58,6 +58,9 @@ def canonical_names(connection: psycopg.Connection, form: str) -> list[str]:
 
 class SearchResult(BaseModel):
     header: ResponseHeader
+    # Counted here, or a model reading the list counts it itself and is off by one or two.
+    total: int = 0  # papers that match, before `limit`
+    returned: int = 0  # papers in the list
     papers: list[PaperHit]
     # Why the list is empty, or the request was not run; None when papers were found.
     message: str | None = None
@@ -100,7 +103,7 @@ def build_query(
     # "C": the order of equal ranks and dates must not depend on the database's collation.
     order += ["p.first_version_date DESC", 'p.arxiv_id COLLATE "C"']
     sql = (
-        "SELECT p.arxiv_id, p.title, p.first_version_date FROM paper p WHERE "
+        "SELECT p.arxiv_id, p.title, p.first_version_date, count(*) OVER () FROM paper p WHERE "
         + " AND ".join(where)
         + " ORDER BY "
         + ", ".join(order)
@@ -155,12 +158,15 @@ def search_papers(
         limit=limit,
         run=header.extraction_run,
     )
+    rows = connection.execute(sql, params).fetchall()
     papers = [
         PaperHit(arxiv_id=arxiv_id, title=title, date=day, url=f"https://arxiv.org/abs/{arxiv_id}")
-        for arxiv_id, title, day in connection.execute(sql, params).fetchall()
+        for arxiv_id, title, day, _ in rows
     ]
     return SearchResult(
         header=header,
+        total=rows[0][3] if rows else 0,
+        returned=len(papers),
         papers=papers,
         message=None if papers else "No paper of the slice matches all the filters.",
     )
