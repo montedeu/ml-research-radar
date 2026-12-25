@@ -1,1 +1,105 @@
 normal_form,canonical_name
+absa,Aspect-Based Sentiment Analysis
+aspect based sentiment analysis,Aspect-Based Sentiment Analysis
+asr,Automatic Speech Recognition
+automatic speech recognition,Automatic Speech Recognition
+bpe,Byte Pair Encoding
+byte pair encoding,Byte Pair Encoding
+centered kernel alignment,Centered Kernel Alignment
+chain of thought,Chain-of-Thought
+cka,Centered Kernel Alignment
+cot,Chain-of-Thought
+direct preference optimization,DPO
+dpo,DPO
+gec,Grammatical Error Correction
+gnn,Graph Neural Network
+grammatical error correction,Grammatical Error Correction
+graph neural network,Graph Neural Network
+group relative policy optimization,GRPO
+grpo,GRPO
+icl,In-Context Learning
+in context learning,In-Context Learning
+irt,Item Response Theory
+item response theory,Item Response Theory
+kd,Knowledge Distillation
+kgqa,Knowledge Graph Question Answering
+knowledge distillation,Knowledge Distillation
+knowledge graph question answering,Knowledge Graph Question Answering
+long short term memory,LSTM
+lora,LoRA
+low rank adaptation,LoRA
+lstm,LSTM
+machine translation,Machine Translation
+masked diffusion language model,Masked Diffusion Language Model
+mcp,Model Context Protocol
+mcqa,Multiple-Choice Question Answering
+mdlm,Masked Diffusion Language Model
+mixture of expert,Mixture-of-Experts
+model context protocol,Model Context Protocol
+moe,Mixture-of-Experts
+mopd,Multi-Teacher On-Policy Distillation
+mt,Machine Translation
+mtp,Multi-Token Prediction
+multi teacher on policy distillation,Multi-Teacher On-Policy Distillation
+multi token prediction,Multi-Token Prediction
+multiple choice question answering,Multiple-Choice Question Answering
+named entity recognition,Named Entity Recognition
+natural language generation,Natural Language Generation
+natural language inference,Natural Language Inference
+natural language understanding,Natural Language Understanding
+ner,Named Entity Recognition
+neural machine translation,Neural Machine Translation
+nlg,Natural Language Generation
+nli,Natural Language Inference
+nlu,Natural Language Understanding
+nmt,Neural Machine Translation
+ocr,Optical Character Recognition
+on policy distillation,On-Policy Distillation
+on policy self distillation,On-Policy Self-Distillation
+opd,On-Policy Distillation
+opsd,On-Policy Self-Distillation
+optical character recognition,Optical Character Recognition
+parameter efficient fine tuning,Parameter-Efficient Fine-Tuning
+peft,Parameter-Efficient Fine-Tuning
+post training quantization,Post-Training Quantization
+ppo,PPO
+proximal policy optimization,PPO
+ptq,Post-Training Quantization
+qa,Question Answering
+qat,Quantization-Aware Training
+quantization aware training,Quantization-Aware Training
+question answering,Question Answering
+rag,Retrieval-Augmented Generation
+reinforcement learning,Reinforcement Learning
+reinforcement learning from human feedback,RLHF
+reinforcement learning from verifiable reward,RLVR
+reinforcement learning using verifiable reward,RLVR
+reinforcement learning with human feedback,RLHF
+reinforcement learning with verifiable reward,RLVR
+retrieval augmented generation,Retrieval-Augmented Generation
+rl,Reinforcement Learning
+rlhf,RLHF
+rlvr,RLVR
+rope,RoPE
+rotary position embedding,RoPE
+rotary position encoding,RoPE
+rotary positional embedding,RoPE
+rotary positional encoding,RoPE
+self supervised learning,Self-Supervised Learning
+sft,Supervised Fine-Tuning
+singular value decomposition,Singular Value Decomposition
+ssl,Self-Supervised Learning
+ssm,State Space Model
+state space model,State Space Model
+supervised fine tuning,Supervised Fine-Tuning
+support vector machine,Support Vector Machine
+svd,Singular Value Decomposition
+svm,Support Vector Machine
+test time training,Test-Time Training
+tir,Tool-Integrated Reasoning
+tool integrated reasoning,Tool-Integrated Reasoning
+ttt,Test-Time Training
+uncertainty quantification,Uncertainty Quantification
+uq,Uncertainty Quantification
+visual question answering,Visual Question Answering
+vqa,Visual Question Answering
