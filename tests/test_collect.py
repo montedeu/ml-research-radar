@@ -349,22 +349,23 @@ def test_reread_stores_a_late_paper_the_daily_job_never_sees(connection, fake_ar
 def test_reread_asks_for_the_last_ninety_closed_days(connection, fake_arxiv):
     collect.reread(connection, fake_arxiv, "cs.CL", today=TUESDAY)
 
-    assert fake_arxiv.days_asked[0] == date(2026, 9, 29)
-    assert fake_arxiv.days_asked[-1] == date(2026, 12, 27)
+    # The newest first: a run cut by the time limit leaves out the oldest.
+    assert fake_arxiv.days_asked[0] == date(2026, 12, 27)
+    assert fake_arxiv.days_asked[-1] == date(2026, 9, 29)
     assert len(fake_arxiv.days_asked) == 90
 
 
 def test_reread_does_not_go_before_the_history(connection, fake_arxiv):
     collect.reread(connection, fake_arxiv, "cs.CL", today=HISTORY_START + timedelta(days=5))
 
-    assert fake_arxiv.days_asked[0] == HISTORY_START
+    assert fake_arxiv.days_asked[-1] == HISTORY_START
 
 
 def test_reread_stops_at_its_time_limit_and_keeps_what_it_read(connection, fake_arxiv):
-    fake_arxiv.papers = [paper("late", first=date(2026, 9, 29))]
+    fake_arxiv.papers = [paper("late", first=date(2026, 12, 27))]
     times = iter([0.0, 1.0, collect.REREAD_TIME_LIMIT_SECONDS + 1])
 
-    with pytest.raises(RuntimeError, match="2026-09-30, after 1 days"):
+    with pytest.raises(RuntimeError, match="2026-12-26, after 1 days"):
         collect.reread(connection, fake_arxiv, "cs.CL", today=TUESDAY, clock=lambda: next(times))
     connection.rollback()
 

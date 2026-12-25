@@ -40,7 +40,8 @@ REREAD_EVERY = timedelta(days=7)
 # history ends before that paper's date. The daily job does not run at weekends: from Tuesday
 # to Thursday that takes one day, and Monday already has the weekend's papers to extract.
 REREAD_WEEKDAYS = (1, 2, 3)  # date.weekday(): Tuesday, Wednesday, Thursday
-# The extraction step comes after the re-read, inside the same 60 minutes of the task.
+# No new day is started past this; the day being read may still wait out what is left of the
+# client's budget of 429 waits. The extraction step comes after, in the same 60 minutes.
 REREAD_TIME_LIMIT_SECONDS = 1200.0
 # An arbitrary constant: the key of the Postgres advisory lock shared by all the jobs.
 COLLECTION_LOCK = 20251101
@@ -142,23 +143,26 @@ def reread(
 ) -> Counter:
     """Reads the last REREAD_DAYS days again by the date of submission and stores what is new.
 
-    Moves neither mark of the slice: they belong to the backfill and the daily job.
+    Moves neither mark of the slice: they belong to the backfill and the daily job. Goes from
+    the newest day back: a run stopped by the time limit has no mark to resume from, and the
+    days it leaves out are then the ones that earlier re-reads have already covered.
     """
+    connection.commit()  # nothing stays open while the client waits for arXiv
     started = clock()
-    last_day = (today or datetime.now(UTC).date()) - timedelta(days=BACKFILL_LAG_DAYS)
-    day = max(HISTORY_START, last_day - timedelta(days=REREAD_DAYS - 1))
+    day = (today or datetime.now(UTC).date()) - timedelta(days=BACKFILL_LAG_DAYS)
+    first_day = max(HISTORY_START, day - timedelta(days=REREAD_DAYS - 1))
 
     counts: Counter = Counter()
-    while day <= last_day:
+    while day >= first_day:
         if clock() - started > REREAD_TIME_LIMIT_SECONDS:
             raise RuntimeError(
-                f"{category}: stopped before {day}, after {counts['days']} days: the re-read"
-                f" may take {REREAD_TIME_LIMIT_SECONDS:.0f} s"
+                f"{category}: stopped at {day}, after {counts['days']} days: no new day is"
+                f" started past {REREAD_TIME_LIMIT_SECONDS:.0f} s"
             )
         _store_all(connection, list(client.submitted_on(category, day)), counts)
         connection.commit()  # per day, like the backfill
         counts["days"] += 1
-        day += timedelta(days=1)
+        day -= timedelta(days=1)
     return counts
 
 

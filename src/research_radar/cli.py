@@ -4,6 +4,7 @@ import argparse
 import logging
 import shlex
 from datetime import date
+from functools import cache
 from pathlib import Path
 
 from research_radar.frequencies import DEFAULT_CATEGORY, DEFAULT_EXAMPLES, DEFAULT_LIMIT
@@ -230,13 +231,14 @@ def main(argv: list[str] | None = None) -> None:
 
         # One client for both steps that read arXiv: its budget of 429 waits is per client,
         # and two of them would not leave the extraction enough of the task's 60 minutes.
-        arxiv = collect.ArxivClient()
+        # Built by the first step that needs it, so a failure stays inside that step.
+        arxiv = cache(collect.ArxivClient)
         # Each step has its own row in the run log and its own try: a failure of one must
         # not keep the other from running.
         failed = False
         steps = (
-            lambda: collect.run(client=arxiv, max_papers=args.max_papers),
-            lambda: collect.run_reread_if_due(client=arxiv),
+            lambda: collect.run(client=arxiv(), max_papers=args.max_papers),
+            lambda: collect.run_reread_if_due(client=arxiv()),
             lambda: daily_extraction.run(
                 client_factory=extraction.AnthropicModelClient,
                 max_papers=args.max_extract_papers or EXTRACTION_DAILY_MAX_PAPERS,
