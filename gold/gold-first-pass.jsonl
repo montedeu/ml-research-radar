@@ -1,0 +1,60 @@
+{"arxiv_id": "2511.16054", "mentions": [{"entity_type": "method", "spelling": "LTLA"}, {"entity_type": "method", "spelling": "Learning to Look Ahead"}, {"entity_type": "model", "spelling": "HMM"}, {"entity_type": "task", "spelling": "vocabulary-sized prefix"}, {"entity_type": "task", "spelling": "new HMM per prefix"}]}
+{"arxiv_id": "2511.11857", "mentions": [{"entity_type": "method", "spelling": "Wards"}, {"entity_type": "task", "spelling": "story understanding"}, {"entity_type": "task", "spelling": "sentiment analysis"}, {"entity_type": "task", "spelling": "narrative analysis"}, {"entity_type": "dataset", "spelling": "NRC-VAD"}]}
+{"arxiv_id": "2511.16590", "mentions": [{"entity_type": "method", "spelling": "D-GARA"}, {"entity_type": "method", "spelling": "Dynamic Benchmarking Framework for GUI Agent Robustness in Real-World Anomalies"}, {"entity_type": "task", "spelling": "evaluating GUI"}]}
+{"arxiv_id": "2511.10453", "mentions": [{"entity_type": "task", "spelling": "Reasoning about Intent"}]}
+{"arxiv_id": "2511.06067", "mentions": [{"entity_type": "method", "spelling": "ArchCraft"}, {"entity_type": "method", "spelling": "ArchSynthBench"}, {"entity_type": "method", "spelling": "VerilogCoder"}, {"entity_type": "task", "spelling": "Automating"}, {"entity_type": "task", "spelling": "Verification"}]}
+{"arxiv_id": "2512.22705", "mentions": [{"entity_type": "method", "spelling": "GHaLIB"}, {"entity_type": "model", "spelling": "XLM-RoBERTa"}, {"entity_type": "model", "spelling": "mBERT"}, {"entity_type": "model", "spelling": "EuroBERT"}, {"entity_type": "model", "spelling": "UrduBERT"}, {"entity_type": "task", "spelling": "Hope Speech Detection"}, {"entity_type": "dataset", "spelling": "PolyHope-M 2025"}]}
+{"arxiv_id": "2512.04765", "mentions": [{"entity_type": "task", "spelling": "machine translation"}, {"entity_type": "dataset", "spelling": "AdiBhashaa"}]}
+{"arxiv_id": "2512.23032", "mentions": [{"entity_type": "method", "spelling": "Chain-of-Thought"}, {"entity_type": "method", "spelling": "Causal Mediation Analysis"}, {"entity_type": "method", "spelling": "CoT"}]}
+{"arxiv_id": "2512.07068", "mentions": [{"entity_type": "method", "spelling": "SETUP"}, {"entity_type": "method", "spelling": "Sentence-level English-To-Uniform Meaning Representation Parser"}, {"entity_type": "method", "spelling": "Uniform Meaning Representation"}, {"entity_type": "method", "spelling": "UMR"}, {"entity_type": "dataset", "spelling": "AnCast"}, {"entity_type": "dataset", "spelling": "SMATCH++"}]}
+{"arxiv_id": "2512.21439", "mentions": [{"entity_type": "method", "spelling": "COMETH"}, {"entity_type": "method", "spelling": "Contextual Organization of Moral Evaluation from Textual Human inputs"}, {"entity_type": "task", "spelling": "moral prediction"}]}
+{"arxiv_id": "2601.05004", "mentions": [{"entity_type": "method", "spelling": "Subcultural Alignment Solver"}, {"entity_type": "method", "spelling": "SAS"}, {"entity_type": "method", "spelling": "OWL"}, {"entity_type": "task", "spelling": "self-destructive behavior detection"}]}
+{"arxiv_id": "2601.14472", "mentions": [{"entity_type": "method", "spelling": "STFT"}, {"entity_type": "method", "spelling": "HiFi-GAN"}, {"entity_type": "method", "spelling": "AutoVocoder"}, {"entity_type": "task", "spelling": "speech synthesis"}]}
+{"arxiv_id": "2601.14722", "mentions": [{"entity_type": "model", "spelling": "Typhoon OCR"}, {"entity_type": "task", "spelling": "Document extraction"}]}
+{"arxiv_id": "2601.22228", "mentions": [{"entity_type": "model", "spelling": "GPT-5"}, {"entity_type": "model", "spelling": "LoFTR"}, {"entity_type": "model", "spelling": "VRRPI-Diag"}, {"entity_type": "model", "spelling": "VRRPI-Bench"}, {"entity_type": "task", "spelling": "discrete verbal classification"}]}
+{"arxiv_id": "2601.14172", "mentions": [{"entity_type": "model", "spelling": "Gemma"}, {"entity_type": "task", "spelling": "Measuring Human Values"}, {"entity_type": "dataset", "spelling": "ValueEval'24"}]}
+{"arxiv_id": "2602.12124", "mentions": [{"entity_type": "task", "spelling": "AI alignment"}, {"entity_type": "task", "spelling": "AI safety"}]}
+{"arxiv_id": "2602.17542", "mentions": [{"entity_type": "method", "spelling": "Additive Factors Model"}]}
+{"arxiv_id": "2603.06593", "mentions": [{"entity_type": "method", "spelling": "Hierarchical Embedding Fusion"}, {"entity_type": "method", "spelling": "HEF"}, {"entity_type": "task", "spelling": "Retrieval-augmented code generation"}, {"entity_type": "dataset", "spelling": "RepoBench"}, {"entity_type": "dataset", "spelling": "RepoEval"}]}
+{"arxiv_id": "2602.01479", "mentions": [{"entity_type": "task", "spelling": "language understanding"}, {"entity_type": "dataset", "spelling": "Ebisu"}]}
+{"arxiv_id": "2602.15293", "mentions": [{"entity_type": "method", "spelling": "Softmax"}]}
+{"arxiv_id": "2603.02368", "mentions": [{"entity_type": "model", "spelling": "Whisper"}, {"entity_type": "model", "spelling": "Wav2Vec 2.0"}, {"entity_type": "task", "spelling": "generalization"}, {"entity_type": "dataset", "spelling": "RO-N3WS"}]}
+{"arxiv_id": "2603.17102", "mentions": [{"entity_type": "method", "spelling": "mixture-of-experts"}, {"entity_type": "method", "spelling": "MoE"}, {"entity_type": "task", "spelling": "Knowledge Localization"}]}
+{"arxiv_id": "2603.16759", "mentions": [{"entity_type": "method", "spelling": "TurnWiseData"}, {"entity_type": "model", "spelling": "Olmo 3"}, {"entity_type": "dataset", "spelling": "TurnWiseEval"}]}
+{"arxiv_id": "2603.13696", "mentions": [{"entity_type": "model", "spelling": "BabyBERTa"}, {"entity_type": "model", "spelling": "GPT-2"}, {"entity_type": "task", "spelling": "systematic evaluation"}]}
+{"arxiv_id": "2603.12638", "mentions": [{"entity_type": "method", "spelling": "SCILIRE"}, {"entity_type": "task", "spelling": "extraction of structured knowledge"}]}
+{"arxiv_id": "2604.14631", "mentions": [{"entity_type": "method", "spelling": "StoryCoder"}, {"entity_type": "task", "spelling": "narrative reformulation"}, {"entity_type": "dataset", "spelling": "HumanEval"}, {"entity_type": "dataset", "spelling": "LiveCodeBench"}, {"entity_type": "dataset", "spelling": "CodeForces"}]}
+{"arxiv_id": "2604.06789", "mentions": [{"entity_type": "method", "spelling": "Video-guided Multimodal Translation"}, {"entity_type": "method", "spelling": "VMT"}]}
+{"arxiv_id": "2604.05830", "mentions": [{"entity_type": "method", "spelling": "Wake-up Word"}]}
+{"arxiv_id": "2604.16548", "mentions": [{"entity_type": "method", "spelling": "Memory Lifecycle Framework"}, {"entity_type": "method", "spelling": "Verifiable Memory Governance"}, {"entity_type": "method", "spelling": "VMG"}]}
+{"arxiv_id": "2604.00666", "mentions": [{"entity_type": "method", "spelling": "TRIMS"}, {"entity_type": "method", "spelling": "Trajectory-Ranked Instruction Masked Supervision"}, {"entity_type": "model", "spelling": "Diffusion language models"}, {"entity_type": "model", "spelling": "DLMs"}, {"entity_type": "model", "spelling": "Masked Diffusion Language Model"}, {"entity_type": "model", "spelling": "MDLM"}, {"entity_type": "model", "spelling": "LLaDA"}, {"entity_type": "model", "spelling": "Dream"}]}
+{"arxiv_id": "2606.00294", "mentions": []}
+{"arxiv_id": "2605.29670", "mentions": [{"entity_type": "method", "spelling": "EviLink"}, {"entity_type": "model", "spelling": "BIRD-Dev"}, {"entity_type": "model", "spelling": "Spider2-Snow"}]}
+{"arxiv_id": "2605.28142", "mentions": []}
+{"arxiv_id": "2605.08513", "mentions": [{"entity_type": "task", "spelling": "Safety alignment"}]}
+{"arxiv_id": "2606.00728", "mentions": [{"entity_type": "method", "spelling": "PereGRM"}, {"entity_type": "task", "spelling": "personalized empathy"}]}
+{"arxiv_id": "2607.22613", "mentions": [{"entity_type": "method", "spelling": "Apple Vision Pro"}]}
+{"arxiv_id": "2606.20093", "mentions": [{"entity_type": "dataset", "spelling": "IFEval"}]}
+{"arxiv_id": "2606.04236", "mentions": [{"entity_type": "method", "spelling": "AXON"}, {"entity_type": "task", "spelling": "decoding"}]}
+{"arxiv_id": "2606.12199", "mentions": []}
+{"arxiv_id": "2606.03535", "mentions": [{"entity_type": "method", "spelling": "Query performance prediction"}, {"entity_type": "method", "spelling": "Verb-Num"}, {"entity_type": "method", "spelling": "Verb-List"}, {"entity_type": "task", "spelling": "Retrieval"}, {"entity_type": "dataset", "spelling": "TREC Deep Learning 2019--2022"}]}
+{"arxiv_id": "2607.11990", "mentions": []}
+{"arxiv_id": "2607.05644", "mentions": []}
+{"arxiv_id": "2607.25270", "mentions": [{"entity_type": "method", "spelling": "Activation steering"}, {"entity_type": "task", "spelling": "activation source selection"}]}
+{"arxiv_id": "2607.00725", "mentions": [{"entity_type": "method", "spelling": "Retrieval-augmented generation"}, {"entity_type": "method", "spelling": "RAG"}, {"entity_type": "method", "spelling": "LLMLingua-2"}, {"entity_type": "method", "spelling": "answer-in-context"}]}
+{"arxiv_id": "2609.20825", "mentions": [{"entity_type": "method", "spelling": "HERMES"}, {"entity_type": "method", "spelling": "Contrastive Logic Modeling"}, {"entity_type": "dataset", "spelling": "Electronic Health Record"}, {"entity_type": "dataset", "spelling": "MIMIC-III"}, {"entity_type": "dataset", "spelling": "MIMIC-IV"}]}
+{"arxiv_id": "2608.24080", "mentions": [{"entity_type": "task", "spelling": "cross-lingual analysis"}]}
+{"arxiv_id": "2608.21775", "mentions": []}
+{"arxiv_id": "2608.08772", "mentions": [{"entity_type": "method", "spelling": "Multilingual Emotion Neurons"}, {"entity_type": "method", "spelling": "MLENs"}, {"entity_type": "method", "spelling": "Consistency-Regularized Fusion"}, {"entity_type": "method", "spelling": "CR-Fusion"}]}
+{"arxiv_id": "2608.03223", "mentions": [{"entity_type": "method", "spelling": "Agentic Reinforcement Learning with Self-Distilled Reward Shaping"}, {"entity_type": "method", "spelling": "ADRS"}, {"entity_type": "method", "spelling": "Teacher Value Advantage"}, {"entity_type": "method", "spelling": "TVA"}]}
+{"arxiv_id": "2608.03118", "mentions": []}
+{"arxiv_id": "2609.13072", "mentions": [{"entity_type": "dataset", "spelling": "MAxBench"}, {"entity_type": "dataset", "spelling": "Multinomial Concept Recovery Benchmark"}]}
+{"arxiv_id": "2609.19093", "mentions": [{"entity_type": "method", "spelling": "ReRef"}, {"entity_type": "method", "spelling": "RadCliQ-v1"}, {"entity_type": "method", "spelling": "CheXOne"}, {"entity_type": "model", "spelling": "radiology report generation"}, {"entity_type": "model", "spelling": "RRG"}, {"entity_type": "dataset", "spelling": "MIMIC-CXR"}]}
+{"arxiv_id": "2609.10934", "mentions": [{"entity_type": "method", "spelling": "Transition Relevance Places"}, {"entity_type": "method", "spelling": "TRPs"}, {"entity_type": "model", "spelling": "Spoken Dialogue Systems"}, {"entity_type": "model", "spelling": "SDS"}]}
+{"arxiv_id": "2610.00070", "mentions": []}
+{"arxiv_id": "2609.03677", "mentions": [{"entity_type": "dataset", "spelling": "AD-Diff Bench"}]}
+{"arxiv_id": "2610.35846", "mentions": [{"entity_type": "method", "spelling": "SSU-Wanda"}, {"entity_type": "method", "spelling": "TIES"}]}
+{"arxiv_id": "2610.16490", "mentions": []}
+{"arxiv_id": "2610.28454", "mentions": [{"entity_type": "task", "spelling": "Engine Optimization"}]}
+{"arxiv_id": "2610.33969", "mentions": [{"entity_type": "task", "spelling": "Instruction Tuning"}]}
+{"arxiv_id": "2610.08161", "mentions": [{"entity_type": "model", "spelling": "PDSQI-9"}, {"entity_type": "dataset", "spelling": "MedConv"}, {"entity_type": "dataset", "spelling": "ACI-BENCH"}, {"entity_type": "dataset", "spelling": "Ambient Clinical Intelligence benchmark"}]}
