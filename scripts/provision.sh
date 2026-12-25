@@ -216,6 +216,7 @@ WIF_POOL="github"
 WIF_PROVIDER="github-oidc"
 DEPLOY_SA_NAME="github-deployer"
 RUNTIME_SA_NAME="radar-runtime"
+AGENT_SA_NAME="radar-agent"
 SCHEDULER_SA_NAME="radar-scheduler"
 BUDGET_NAME="ml-research-radar"
 DB_SECRET="database-url"
@@ -415,8 +416,12 @@ store_anthropic_keys() {
     fi
     unset ANTHROPIC_KEY KEY_SHA ANSWER MESSAGE
     if has_secret "$ANTHROPIC_SECRET"; then
+      # Each key goes to the account that spends it. A binding made for another account
+      # before the agent had its own is not removed here.
+      KEY_READER="$GCP_RUNTIME_SA"
+      [[ "$ANTHROPIC_SECRET" == "$AGENT_KEY_SECRET" ]] && KEY_READER="$GCP_AGENT_SA"
       run gcloud secrets add-iam-policy-binding "$ANTHROPIC_SECRET" --project="$GCP_PROJECT_ID" \
-        --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
+        --member="serviceAccount:$KEY_READER" --role=roles/secretmanager.secretAccessor --format=none
     elif [[ "$ANTHROPIC_SECRET" == "$EXTRACTION_KEY_SECRET" ]]; then
       warn "$ANTHROPIC_SECRET holds no key: the collect job's deploy fails until it does."
     fi
@@ -554,12 +559,14 @@ pause
 stage "Service accounts and roles"
 GCP_DEPLOY_SA="$DEPLOY_SA_NAME@$GCP_PROJECT_ID.iam.gserviceaccount.com"
 GCP_RUNTIME_SA="$RUNTIME_SA_NAME@$GCP_PROJECT_ID.iam.gserviceaccount.com"
+GCP_AGENT_SA="$AGENT_SA_NAME@$GCP_PROJECT_ID.iam.gserviceaccount.com"
 GCP_SCHEDULER_SA="$SCHEDULER_SA_NAME@$GCP_PROJECT_ID.iam.gserviceaccount.com"
 say "Deployer  (used by GitHub Actions): $GCP_DEPLOY_SA"
-say "Runtime   (identity of the Cloud Run jobs and service; reads secrets only): $GCP_RUNTIME_SA"
+say "Runtime   (identity of the Cloud Run jobs and the MCP server; reads secrets only): $GCP_RUNTIME_SA"
+say "Agent     (identity of the agent service; reads its own key and tokens only): $GCP_AGENT_SA"
 say "Scheduler (identity Cloud Scheduler starts the collect job with): $GCP_SCHEDULER_SA"
 for pair in "$DEPLOY_SA_NAME:GitHub Actions deployer" "$RUNTIME_SA_NAME:Radar runtime" \
-            "$SCHEDULER_SA_NAME:Radar scheduler"; do
+            "$AGENT_SA_NAME:Radar agent" "$SCHEDULER_SA_NAME:Radar scheduler"; do
   name="${pair%%:*}"
   if ! gcloud iam service-accounts describe "$name@$GCP_PROJECT_ID.iam.gserviceaccount.com" --project="$GCP_PROJECT_ID" >/dev/null 2>&1; then
     run gcloud iam service-accounts create "$name" --project="$GCP_PROJECT_ID" --display-name="${pair#*:}"
@@ -567,14 +574,16 @@ for pair in "$DEPLOY_SA_NAME:GitHub Actions deployer" "$RUNTIME_SA_NAME:Radar ru
 done
 note "New service accounts can take a few seconds to appear; retry if a binding fails."
 say "Granting the deployer: Cloud Run Admin on the project (services, jobs, public access),"
-say "Artifact Registry Writer on the repository only, Service Account User on the runtime SA only."
+say "Artifact Registry Writer on the repository only, Service Account User on the runtime and agent SAs only."
 run gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" --condition=None --quiet \
   --member="serviceAccount:$GCP_DEPLOY_SA" --role=roles/run.admin --format=none
 run gcloud artifacts repositories add-iam-policy-binding "$GAR_REPOSITORY" --project="$GCP_PROJECT_ID" \
   --location="$GCP_REGION" --member="serviceAccount:$GCP_DEPLOY_SA" \
   --role=roles/artifactregistry.writer --format=none
-run gcloud iam service-accounts add-iam-policy-binding "$GCP_RUNTIME_SA" --project="$GCP_PROJECT_ID" \
-  --member="serviceAccount:$GCP_DEPLOY_SA" --role=roles/iam.serviceAccountUser --format=none
+for account in "$GCP_RUNTIME_SA" "$GCP_AGENT_SA"; do
+  run gcloud iam service-accounts add-iam-policy-binding "$account" --project="$GCP_PROJECT_ID" \
+    --member="serviceAccount:$GCP_DEPLOY_SA" --role=roles/iam.serviceAccountUser --format=none
+done
 # Project-wide because the collect job does not exist until the first deploy; the project
 # holds nothing but the radar.
 say "Granting the scheduler: Cloud Run Invoker on the project (it only starts jobs)."
@@ -582,8 +591,10 @@ run gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" --condition=None --
   --member="serviceAccount:$GCP_SCHEDULER_SA" --role=roles/run.invoker --format=none
 write_env GCP_DEPLOY_SA "$GCP_DEPLOY_SA"
 write_env GCP_RUNTIME_SA "$GCP_RUNTIME_SA"
+write_env GCP_AGENT_SA "$GCP_AGENT_SA"
 set_var GCP_DEPLOY_SA "$GCP_DEPLOY_SA"
 set_var GCP_RUNTIME_SA "$GCP_RUNTIME_SA"
+set_var GCP_AGENT_SA "$GCP_AGENT_SA"
 pause
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
@@ -699,8 +710,16 @@ if (( ! SKIP_TOKEN )); then
   store_secret "$TOKEN_SECRET" "$MCP_TOKEN"
   unset MCP_TOKEN
 fi
-run gcloud secrets add-iam-policy-binding "$TOKEN_SECRET" --project="$GCP_PROJECT_ID" \
-  --member="serviceAccount:$GCP_RUNTIME_SA" --role=roles/secretmanager.secretAccessor --format=none
+# The server checks the token; the agent sends it.
+for account in "$GCP_RUNTIME_SA" "$GCP_AGENT_SA"; do
+  run gcloud secrets add-iam-policy-binding "$TOKEN_SECRET" --project="$GCP_PROJECT_ID" \
+    --member="serviceAccount:$account" --role=roles/secretmanager.secretAccessor --format=none
+done
+# Created by hand (README); a project that had it before the agent's own account gets the binding.
+if has_secret agent-token; then
+  run gcloud secrets add-iam-policy-binding agent-token --project="$GCP_PROJECT_ID" \
+    --member="serviceAccount:$GCP_AGENT_SA" --role=roles/secretmanager.secretAccessor --format=none
+fi
 note "To read it later:"
 note "  CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1 gcloud secrets versions access latest --secret=$TOKEN_SECRET --project=$GCP_PROJECT_ID --no-log-http"
 pause
@@ -813,8 +832,8 @@ else
 fi
 
 finish
-say "GitHub variables: GCP_PROJECT_ID GCP_REGION GAR_REPOSITORY GCP_DEPLOY_SA GCP_RUNTIME_SA GCP_WIF_PROVIDER"
-say "Secret Manager:   $DB_SECRET, $TOKEN_SECRET (read by $RUNTIME_SA_NAME)"
+say "GitHub variables: GCP_PROJECT_ID GCP_REGION GAR_REPOSITORY GCP_DEPLOY_SA GCP_RUNTIME_SA GCP_AGENT_SA GCP_WIF_PROVIDER"
+say "Secret Manager:   $DB_SECRET (read by $RUNTIME_SA_NAME), $TOKEN_SECRET (read by $RUNTIME_SA_NAME and $AGENT_SA_NAME)"
 say "Next: run the Deploy workflow on main (gh workflow run deploy.yml); it creates the jobs and the MCP server."
 printf '\n'
 }

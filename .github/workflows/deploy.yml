@@ -33,6 +33,7 @@ jobs:
       CLOUDSDK_CORE_PROJECT: ${{ vars.GCP_PROJECT_ID }}
       CLOUDSDK_RUN_REGION: ${{ vars.GCP_REGION }}
       RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+      AGENT_SA: ${{ vars.GCP_AGENT_SA }}
       IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/research-radar:${{ github.sha }}
       MIGRATE_JOB: radar-migrate
       COLLECT_JOB: radar-collect
@@ -187,11 +188,15 @@ jobs:
       # One instance: the limit of questions per minute lives in its memory.
       # MCP_URL is the MCP server's own address, not a candidate's. --allow-unauthenticated:
       # callers send a token, not a Google identity; the service checks it itself.
+      # Its own service account: the agent talks to a model, so it can read neither the
+      # database URL nor the extraction key.
       - name: Deploy a candidate revision of the agent
         id: agent
         shell: bash # pipefail: a failed describe must not read as "nothing serves"
         run: |
           source scripts/cloud_run.sh
+          # Without the variable gcloud would fall back to the project's default account.
+          [[ -n "$AGENT_SA" ]] || { echo "::error::the variable GCP_AGENT_SA is not set"; exit 1; }
           mcp_url=$(gcloud run services describe "$MCP_SERVICE" --format='value(status.url)')
           serving=""
           public=""
@@ -214,7 +219,7 @@ jobs:
           fi
           gcloud run deploy "$AGENT_SERVICE" \
             --image "$IMAGE" --args serve-agent \
-            --service-account "$RUNTIME_SA" \
+            --service-account "$AGENT_SA" \
             --allow-unauthenticated \
             --min-instances 0 --max-instances 1 --concurrency 4 --timeout 300 \
             --cpu 1 --memory 512Mi \
