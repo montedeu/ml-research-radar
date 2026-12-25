@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 class Question(BaseModel):
     question: str
     as_of: date | None = None
+    # The calls themselves are always in the answer; what they returned is long.
+    include_tool_results: bool = False
 
     @field_validator("question")
     @classmethod
@@ -130,7 +132,11 @@ def application(
             while isinstance(error, BaseExceptionGroup):
                 error = error.exceptions[0]
             return JSONResponse({"error": type(error).__name__}, status_code=502)
-        return JSONResponse(answer.model_dump(mode="json"))
+        content = answer.model_dump(mode="json")
+        if not asked.include_tool_results:
+            for call in content["tool_calls"]:
+                call["result"] = None
+        return JSONResponse(content)
 
     async def health(request: Request) -> Response:
         return PlainTextResponse("ok")

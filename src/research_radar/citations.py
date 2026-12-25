@@ -13,6 +13,17 @@ from pydantic import BaseModel
 
 # Haiku 5.5 may skip an optional property of a structured output, so no field has a default.
 
+# What a limitation is about. Its text is for the reader; code compares only these.
+LimitationReason = Literal[
+    "not_collected",  # the slice or the source is not in the database
+    "history_too_short",  # the stored history does not cover the comparison asked for
+    "no_hierarchy",  # entities are not added up into broader ones
+    "nothing_found",  # the tools answered, with nothing that fits
+    "incomplete_data",  # a tool failed, or warned that days are not fully processed
+    "out_of_scope",  # not a question about the trends of papers
+    "other",
+]
+
 
 class Period(BaseModel):
     date_from: date
@@ -28,6 +39,7 @@ class DraftAnswer(BaseModel):
     statements: list[DraftStatement]
     # A refusal or a caveat, never a finding: nothing here is checked against a paper.
     limitation: str | None
+    limitation_reasons: list[LimitationReason]
     as_of: date | None
     periods: list[Period]
 

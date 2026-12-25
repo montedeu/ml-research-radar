@@ -59,6 +59,7 @@ def draft(*ids, periods=(LAST, PREVIOUS), as_of=AS_OF):
     return DraftAnswer(
         statements=[DraftStatement(text="LoRA is mentioned more often.", arxiv_ids=list(ids))],
         limitation=None,
+        limitation_reasons=[],
         as_of=as_of,
         periods=list(periods),
     )
@@ -221,7 +222,9 @@ def test_answer_that_never_parses_is_empty_and_says_so(paper):
 
 
 def test_answer_with_nothing_in_it_says_there_is_no_answer(paper):
-    nothing = DraftAnswer(statements=[], limitation=" ", as_of=None, periods=[])
+    nothing = DraftAnswer(
+        statements=[], limitation=" ", limitation_reasons=[], as_of=None, periods=[]
+    )
     model = FakeModel([done_turn()], [nothing, nothing])
 
     answer = ask(model)
@@ -292,7 +295,11 @@ def test_tool_error_reaches_the_model_and_is_not_evidence(paper):
 
 def test_refusal_without_statements_is_declined_and_has_a_limitation(paper):
     refusal = DraftAnswer(
-        statements=[], limitation="cs.RO is not collected.", as_of=None, periods=[]
+        statements=[],
+        limitation="cs.RO is not collected.",
+        limitation_reasons=[],
+        as_of=None,
+        periods=[],
     )
     model = FakeModel([done_turn()], [refusal])
 
@@ -421,7 +428,8 @@ def test_requests_to_the_api_are_built_from_the_settings():
     assert "tools" not in answer
     schema = answer["output_config"]["format"]["schema"]
     assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == {"statements", "limitation", "as_of", "periods"}
+    # Every field is required: the model may skip an optional one.
+    assert set(schema["required"]) == set(schema["properties"]) == set(DraftAnswer.model_fields)
 
 
 def test_invented_id_in_the_text_or_the_limitation_does_not_survive_the_fix(paper):
@@ -603,7 +611,11 @@ def test_calls_up_to_the_limit_do_not_make_the_data_incomplete(paper):
 
 def test_id_of_the_question_may_be_named_in_a_refusal(paper):
     refusal = DraftAnswer(
-        statements=[], limitation=f"{INVENTED} is not found.", as_of=None, periods=[]
+        statements=[],
+        limitation=f"{INVENTED} is not found.",
+        limitation_reasons=[],
+        as_of=None,
+        periods=[],
     )
     model = FakeModel([done_turn()], [refusal])
 

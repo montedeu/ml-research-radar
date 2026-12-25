@@ -26,7 +26,9 @@ from research_radar.settings import (
 )
 
 QUESTION = {"question": "What rises in cs.RO?"}
-REFUSAL = DraftAnswer(statements=[], limitation="Not collected.", as_of=None, periods=[])
+REFUSAL = DraftAnswer(
+    statements=[], limitation="Not collected.", limitation_reasons=[], as_of=None, periods=[]
+)
 NEEDED = ("ANTHROPIC_API_KEY", "AGENT_TOKEN", "MCP_URL", "MCP_TOKEN")
 
 
@@ -164,6 +166,7 @@ def test_every_model_call_carries_the_output_token_cap():
     invented = DraftAnswer(
         statements=[DraftStatement(text="LoRA rises.", arxiv_ids=["2610.99999"])],
         limitation=None,
+        limitation_reasons=[],
         as_of=None,
         periods=[],
     )
