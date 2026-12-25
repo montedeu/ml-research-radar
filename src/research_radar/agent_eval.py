@@ -189,6 +189,7 @@ def _numbers(value: Any) -> Iterator[int]:
 
 def counts_not_from_tools(answer: AgentAnswer) -> list[int]:
     known = {n for call in answer.tool_calls for n in _numbers([call.arguments, call.result])}
+    known |= {(p.date_to - p.date_from).days + 1 for p in answer.periods}  # "90 days"
     text = "\n".join([*(s.text for s in answer.statements), answer.limitation or ""])
     return sorted(_counts(text) - known)
 
@@ -198,10 +199,12 @@ def _month_given(month: dict, text: str) -> bool:
     if re.search(rf"(?<![\w.,]){month['mentions']}(?![\w%]|[.,]\d|\s?%)", text):
         return True
     percent = Decimal(str(month["share"] or 0)) * 100
-    return any(
-        re.search(rf"(?<![\w.,]){re.escape(f'{percent:.{places}f}')}\s?%", text.replace(",", "."))
-        for places in (0, 1, 2)
-    )
+    for written in re.findall(r"(?<![\w.,])\d+(?:[.,]\d+)?(?=\s?%)", text):
+        given = Decimal(written.replace(",", "."))
+        # Within half of the last place written: a share is rounded in an answer.
+        if abs(given - percent) <= Decimal("0.5").scaleb(given.as_tuple().exponent):
+            return True
+    return False
 
 
 def _compare(answer: AgentAnswer, expect: Expect, result: dict) -> list[str]:

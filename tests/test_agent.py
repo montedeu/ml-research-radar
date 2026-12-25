@@ -18,8 +18,8 @@ import pytest
 from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from test_rising_entities import AS_OF, Corpus, rising_lora
 
-from research_radar import agent, agent_server, growth, mcp_server
-from research_radar.agent import AnthropicAgentModel, Reply, Turn
+from research_radar import agent, agent_eval, agent_server, growth, mcp_server
+from research_radar.agent import AgentAnswer, AnthropicAgentModel, Reply, Turn
 from research_radar.citations import DraftAnswer, DraftStatement, Period
 from research_radar.header import NOTES
 
@@ -169,6 +169,77 @@ def test_question_gets_an_answer_with_confirmed_citations(paper):
     assert second[1]["content"] == tool_turn().content
     assert model.gathered[1][0] == system
     assert model.gathered[1][2] == tools
+
+
+def test_calls_are_in_the_answer_and_their_results_only_on_request(paper):
+    body = {"question": "What rises in cs.CL?", "as_of": AS_OF.isoformat()}
+
+    def calls(**extra):
+        model = FakeModel([tool_turn(entity_type="method"), done_turn()], [draft(paper)])
+        return post(model, body | extra).json()["tool_calls"]
+
+    (short,), (full,) = calls(), calls(include_tool_results=True)
+
+    assert short["tool"] == "rising_entities"
+    assert short["arguments"] == {
+        "window_days": 10,
+        "entity_type": "method",
+        "as_of": AS_OF.isoformat(),
+    }
+    assert (short["is_error"], short["result"]) == (False, None)
+    assert full["result"]["entities"][0]["display_name"] == "LoRA"
+
+
+def test_real_answer_is_graded_by_the_real_result_of_its_call(paper):
+    """The evaluation reads the results by field names: this ties it to the tools' own."""
+    call = {
+        "tool": "rising_entities",
+        "arguments": {"window_days": [10], "category": ["cs.CL", None]},
+    }
+    expect = agent_eval.Expect(calls_any=[call], names=1)
+    model = FakeModel([tool_turn(), done_turn()], [draft(paper)])
+    body = {"question": "What rises?", "as_of": AS_OF.isoformat(), "include_tool_results": True}
+
+    answer = AgentAnswer.model_validate(post(model, body).json())
+
+    assert agent_eval.grade(answer, expect) == []
+    silent = answer.model_copy(deep=True)
+    silent.statements[0].text = "Something rises."
+    assert agent_eval.grade(silent, expect) == ["names 0 of the call's 1 entities, 1 expected"]
+
+
+def test_real_history_and_search_are_graded_by_their_results(paper):
+    turns = [tool_turn("entity_stats", entity="LoRA"), tool_turn("search_papers", entity="lora")]
+    model = FakeModel([*turns, done_turn()], [draft(paper, periods=())])
+    body = {"question": "LoRA?", "as_of": AS_OF.isoformat(), "include_tool_results": True}
+
+    answer = AgentAnswer.model_validate(post(model, body).json())
+
+    stats, search = (call.result for call in answer.tool_calls)
+    october = next(m for m in stats["entities"][0]["months"] if m["month"] == "2026-10")
+    answer.statements[0].text = f"LoRA: {october['share'] * 100:.1f}% in October."
+    for tool, wanted in (
+        ("entity_stats", {"names": 1, "months": 1}),
+        ("search_papers", {"papers": 1}),
+    ):
+        call = {"tool": tool, "arguments": {"entity": ["LoRA"]}}
+        assert agent_eval.grade(answer, agent_eval.Expect(calls_any=[call], **wanted)) == []
+    assert search["papers"]
+
+
+def test_reasons_are_given_only_with_the_limitation_they_explain(paper):
+    refusal = DraftAnswer(
+        statements=[],
+        limitation="cs.RO is not collected.",
+        limitation_reasons=["not_collected", "not_collected"],
+        as_of=None,
+        periods=[],
+    )
+    stray = draft(paper)
+    stray.limitation_reasons = ["other"]
+
+    assert ask(FakeModel([done_turn()], [refusal]))["limitation_reasons"] == ["not_collected"]
+    assert ask(FakeModel([tool_turn(), done_turn()], [stray]))["limitation_reasons"] == []
 
 
 def test_invented_citation_is_fixed_once_and_the_answer_is_verified_on_the_second_try(paper):
