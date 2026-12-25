@@ -42,13 +42,16 @@ def draft(ids=(PAPER,), as_of=AS_OF, periods=(LAST, PREVIOUS), limitation=None):
     return DraftAnswer(
         statements=[DraftStatement(text="LoRA rises.", arxiv_ids=list(ids))],
         limitation=limitation,
+        limitation_reasons=[],
         as_of=as_of,
         periods=list(periods),
     )
 
 
 def refusal(limitation):
-    return DraftAnswer(statements=[], limitation=limitation, as_of=None, periods=[])
+    return DraftAnswer(
+        statements=[], limitation=limitation, limitation_reasons=[], as_of=None, periods=[]
+    )
 
 
 def rules(answer, found):
@@ -160,7 +163,9 @@ def test_a_period_without_a_successful_rising_entities_call(found):
 
 
 def test_a_refusal_cannot_name_a_period_of_its_own():
-    answer = DraftAnswer(statements=[], limitation="No.", as_of=None, periods=[LAST])
+    answer = DraftAnswer(
+        statements=[], limitation="No.", limitation_reasons=[], as_of=None, periods=[LAST]
+    )
 
     assert rules(answer, Evidence()) == ["period"]
 

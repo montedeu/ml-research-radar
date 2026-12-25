@@ -4,6 +4,7 @@ import argparse
 import logging
 import shlex
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
 
@@ -31,6 +32,7 @@ COMMANDS = {
     "measurements": "print the latest 'before' and 'after' measurements of extraction quality",
     "serve-mcp": "serve the MCP server on $PORT",
     "serve-agent": "serve the agent on $PORT (every question is a paid model call)",
+    "agent-eval": "ask the deployed agent the question set and grade it (paid with --confirm)",
 }
 
 
@@ -39,6 +41,13 @@ def _positive(text: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return number
+
+
+def _usd(text: str) -> Decimal:
+    try:
+        return Decimal(text)
+    except InvalidOperation as error:
+        raise argparse.ArgumentTypeError("must be a number of dollars") from error
 
 
 def _count(text: str) -> int:
@@ -196,6 +205,28 @@ def main(argv: list[str] | None = None) -> None:
         choices=("before", "after"),
         required=True,
         help="the gold set before or after the corrections of its labels",
+    )
+    agent_eval = parsers["agent-eval"]
+    agent_eval.add_argument("--url", required=True, help="the address of the deployed agent")
+    agent_eval.add_argument(
+        "--only", nargs="+", metavar="ID", help="ask these questions of the set only"
+    )
+    agent_eval.add_argument(
+        "--repeats", type=_positive, default=3, help="times each question is asked, up to 5"
+    )
+    agent_eval.add_argument(
+        "--max-usd",
+        type=_usd,
+        help="stop before the run's spend could pass this (default 4.50, at most 5)",
+    )
+    agent_eval.add_argument(
+        "--as-of", type=date.fromisoformat, help="the date of calculation (default: yesterday)"
+    )
+    agent_eval.add_argument(
+        "--out", type=Path, help="a new file for every answer with its tool calls, JSON Lines"
+    )
+    agent_eval.add_argument(
+        "--confirm", action="store_true", help="ask; without it only the plan and price are shown"
     )
     args = parser.parse_args(argv)
     if args.command == "run-report" and args.min_mentions and not args.growth_on:
@@ -456,3 +487,20 @@ def main(argv: list[str] | None = None) -> None:
         from research_radar import agent_server
 
         agent_server.serve()
+    elif args.command == "agent-eval":
+        from research_radar import agent_eval
+
+        try:
+            passed = agent_eval.run(
+                args.url,
+                only=args.only,
+                repeats=args.repeats,
+                max_usd=args.max_usd if args.max_usd is not None else agent_eval.DEFAULT_MAX_USD,
+                confirm=args.confirm,
+                as_of=args.as_of,
+                out=args.out,
+            )
+        except agent_eval.EvalError as error:
+            raise SystemExit(f"error: {error}") from error
+        if not passed:
+            raise SystemExit(1)
