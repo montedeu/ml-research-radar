@@ -395,6 +395,14 @@ def test_prompt_tells_a_year_is_two_half_years(paper):
     assert model.answered[0][0] == system
 
 
+def test_prompt_has_the_rules_the_first_evaluation_asked_for():
+    """Mistakes of 25 December 2026 (#15): 90 days called half a year, a limit told as a total,
+    monthly shares left out for want of a paper to cite."""
+    assert "90 days are not half a year" in agent.SYSTEM_PROMPT
+    assert "its length is not how many papers there are" in agent.SYSTEM_PROMPT
+    assert "Never leave out figures that were asked for" in agent.SYSTEM_PROMPT
+
+
 def test_usage_counts_every_model_call(paper):
     model = FakeModel([tool_turn(), done_turn()], [draft(INVENTED), draft(paper)])
 
@@ -493,7 +501,15 @@ def test_requests_to_the_api_are_built_from_the_settings():
     assert wrong.draft is None
     gather, answer = sent[:2]
     assert gather["model"] == "claude-haiku-5-5"
-    assert gather["thinking"] == {"type": "adaptive"}
+    assert (
+        gather["thinking"]
+        == answer["thinking"]
+        == {
+            "type": "adaptive",
+            "display": "summarized",
+        }
+    )
+    assert parsed.content[0].type == "text"
     assert gather["tools"] == tools
     assert gather["output_config"] == {"effort": "medium"}
     assert "tools" not in answer

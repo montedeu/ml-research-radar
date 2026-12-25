@@ -7,6 +7,7 @@ from itertools import count
 
 import anyio
 import pytest
+from anthropic.types import TextBlock, ThinkingBlock
 from langfuse import Langfuse
 from langfuse.span_filter import is_langfuse_span
 from opentelemetry.sdk.trace import TracerProvider
@@ -347,3 +348,20 @@ def test_failure_of_the_sending_does_not_lose_the_answer(paper, caplog):  # noqa
 
     assert response.status_code == 200
     assert "the trace was not sent" in caplog.text
+
+
+def test_reasoning_behind_the_answer_is_recorded(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+
+    class Thinking(FakeModel):
+        async def answer(self, system, messages):
+            reply = await super().answer(system, messages)
+            thought = ThinkingBlock(type="thinking", thinking="Cite LoRA.", signature="signed")
+            reply.content = [thought, TextBlock(type="text", text=reply.text)]
+            return reply
+
+    post(Thinking([tool_turn(), done_turn()], [draft(paper)]), tracing)
+
+    (written,) = [span for span in exporter.get_finished_spans() if span.name == "write-answer"]
+    thought, text = json.loads(attribute(written, "output"))["content"]
+    assert (thought["thinking"], text["type"]) == ("Cite LoRA.", "text")
