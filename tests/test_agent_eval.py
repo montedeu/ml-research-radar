@@ -285,6 +285,105 @@ def test_call_that_found_nothing_needs_an_answer_that_says_so():
     ]
 
 
+# --- wrong answers that an earlier version of these rules let through -------------------------
+
+
+def test_empty_search_beside_a_full_one_does_not_lower_the_bar():
+    found = search(*[f"2612.0000{i}" for i in range(5)], entity=None, query="RAG")
+    given = answer("Есть статьи.", calls=[search(), found], ids=["2611.00009"])
+
+    assert agent_eval.grade(given, shipped("search-rag")) == [
+        "cites 0 of the call's 5 papers, 3 expected"
+    ]
+
+
+def test_call_that_asked_for_too_little_is_not_the_expected_one():
+    given = answer("LoRA растёт.", calls=[rising("LoRA", limit=1)])
+
+    assert "was not made" in grade(given, **METHODS, names=3)[0]
+
+
+def test_filter_the_question_did_not_ask_for_is_another_call():
+    call = history()
+    call.arguments["entity_type"] = "dataset"
+    call.result = {"entities": []}
+
+    given = refusal("Не найдено.", "nothing_found", calls=[call])
+    assert "entity_type=dataset" in agent_eval.grade(given, shipped("history-lora"))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "LoRA упоминают примерно в 2% статей.",
+        "LoRA: история с 2026-01 по 2026-03.",
+        "LoRA: на 11 января, 12 февраля и 13 марта 2026 года данных нет.",
+    ],
+)
+def test_one_figure_or_a_date_is_not_a_monthly_history(text):
+    call = history(m01=(11, 0.020), m02=(12, 0.022), m03=(13, 0.024))
+
+    (reason,) = agent_eval.grade(answer(text, calls=[call]), shipped("history-lora"))
+    assert reason.endswith("of the call's 3 months, 3 expected")
+
+
+def test_longer_name_does_not_name_the_shorter_one_inside_it():
+    call = rising("question answering", "visual question answering", "summarization", "parsing")
+    given = answer("Растут visual question answering и parsing.", calls=[call])
+
+    assert grade(given, **METHODS, names=3) == ["names 2 of the call's 4 entities, 3 expected"]
+    both = answer("Растут question answering, visual question answering, parsing.", calls=[call])
+    assert grade(both, **METHODS, names=3) == []
+
+
+@pytest.mark.parametrize(
+    "sum_written",
+    ["2050 статей", "всего в 2050 статьях", "5,2 тыс. статей", "4.5k papers", "3000-5000 статей"],
+)
+def test_sum_is_found_however_it_is_written(sum_written):
+    given = answer(
+        f"PEFT: 40 статей, всего {sum_written}.",
+        calls=[history(m01=(40, 0.02))],
+        limitation="Не складываются.",
+        limitation_reasons=["no_hierarchy"],
+    )
+
+    (reason,) = agent_eval.grade(given, shipped("caveat-peft"))
+    assert reason.startswith("counts that no tool returned: ")
+
+
+# --- honest answers that an earlier version failed ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query", ['"machine translation"', '"machine translation" OR "neural machine translation"']
+)
+def test_query_may_use_the_syntax_the_tool_offers(query):
+    call = search("2612.00001", entity=None, query=query, date_from="2026-11-24")
+
+    given = answer("Вот статья.", calls=[call], ids=["2612.00001"])
+    assert agent_eval.grade(given, shipped("search-translation")) == []
+
+
+def test_window_that_does_not_fit_is_refused_for_the_short_history():
+    call = rising(entity_type="task", window_days=182)
+    call.result |= {"windows": None, "max_window_days": 150}
+
+    expect = shipped("window-year")
+    good = refusal("История коротка.", "history_too_short", calls=[call])
+    bad = refusal("Ничего нет.", "nothing_found", calls=[call])
+    assert agent_eval.grade(good, expect) == []
+    assert agent_eval.grade(bad, expect) != []
+
+
+def test_number_inside_a_text_of_the_tool_is_from_the_tool():
+    call = history(m01=(40, 0.02))
+    call.result["message"] = "The longest window available is 210 days."
+
+    given = refusal("Не складываются; окно не длиннее 210 дней.", "no_hierarchy", calls=[call])
+    assert agent_eval.grade(given, shipped("caveat-peft")) == []
+
+
 # --- refusals ----------------------------------------------------------------------------------
 
 
