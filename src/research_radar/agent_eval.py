@@ -68,7 +68,9 @@ class EvalError(Exception):
 
 class ExpectedCall(BaseModel):
     """A tool and, for each argument that matters, the values it may have. `null` stands for
-    an argument left out; "as_of-30" for the day 30 days before the date of calculation."""
+    an argument left out, "as_of-30" for the day 30 days before the date of calculation, "*"
+    for anything. An argument that is not listed must be left out: a filter the question did
+    not ask for changes what comes back. Only `as_of` and `limit` are free."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +81,9 @@ class ExpectedCall(BaseModel):
         if call.is_error or call.tool != self.tool:
             return False
         as_of = call.arguments.get("as_of")
+        given = {name for name, value in call.arguments.items() if value is not None}
+        if given - self.arguments.keys() - {"as_of", "limit"}:
+            return False
         return all(
             any(_same(name, call.arguments.get(name), value, as_of) for value in accepted)
             for name, accepted in self.arguments.items()
@@ -129,13 +134,17 @@ def load(path: Path) -> QuestionFile:
 
 
 def _same(name: str, given: Any, accepted: Any, as_of: str | None) -> bool:
+    if accepted == "*":
+        return True
     if isinstance(accepted, str) and (match := re.fullmatch(r"as_of(?:-(\d+))?", accepted)):
         if as_of is None:
             return False
         day = date.fromisoformat(as_of) - timedelta(days=int(match[1] or 0))
         return given == day.isoformat()
     if name in ("entity", "query") and isinstance(given, str) and isinstance(accepted, str):
-        return normal_form(given) == normal_form(accepted)
+        # A web-search query may quote a phrase and join alternatives with OR.
+        parts = re.split(r"\bOR\b", given) if name == "query" else [given]
+        return any(normal_form(part.strip(' "')) == normal_form(accepted) for part in parts)
     return given == accepted
 
 
@@ -146,65 +155,120 @@ def _plain(text: str) -> str:
 _HYPHEN = "[-‐‑‒–—−]"
 
 
-def _names(name: str, text: str) -> bool:
-    """Whether the text names the entity: the words of its normal form, a plural allowed, not
-    inside a longer Latin word. "RAG-системы" names RAG; "Self-RAG" and "QLoRA" are other
-    entities."""
+def _name_pattern(name: str) -> str | None:
+    """Finds the words of the name's normal form, a plural allowed, not inside a longer Latin
+    word: "RAG-системы" names RAG, "Self-RAG" and "QLoRA" are other entities."""
     words = [re.escape(word) for word in _plain(normal_form(name)).split()]
     if not words:
-        return False
-    pattern = (
+        return None
+    return (
         rf"(?<![\w])(?<![a-z0-9]{_HYPHEN})"
         + rf"(?:{_HYPHEN}|\s+)".join(words)
         + rf"s?(?![\w+#]|\.\w|{_HYPHEN}[a-z0-9])"
     )
-    return re.search(pattern, _plain(text)) is not None
 
 
+def _named(entities: list[dict], texts: list[str]) -> int:
+    """How many of the entities the texts name."""
+    spellings = [
+        (normal_form(name), number)
+        for number, entity in enumerate(entities)
+        for name in (
+            entity["display_name"],
+            entity["canonical_name"],
+            *entity.get("spellings", []),
+        )
+    ]
+    # The longest first, and what it matched is taken out: "visual question answering" does
+    # not name "question answering" as well.
+    spellings.sort(key=lambda pair: -len(pair[0]))
+    named = set()
+    for text in map(_plain, texts):
+        for name, number in spellings:
+            if pattern := _name_pattern(name):
+                text, found = re.subn(pattern, " | ", text)
+                named |= {number} if found else set()
+    return len(named)
+
+
+_MONTHS = (
+    r"(?:январ|феврал|март|апрел|ма[йея]\b|июн|июл|август|сентябр|октябр|ноябр|декабр"
+    r"|jan|feb|mar|apr|may\b|jun|jul|aug|sep|oct|nov|dec)[a-zа-я]*\.?"
+)
+# Days, months and years: numbers that are no count. A bare 2050 is one ("2050 статей").
+_DATES = re.compile(
+    r"\b(?:19|20)\d\d-(?:0[1-9]|1[0-2])(?:-\d{2})?(?!\d)"
+    rf"|\b\d{{1,2}}\s+{_MONTHS}(?:\s+(?:19|20)\d\d\b)?"
+    rf"|\b{_MONTHS}(?:\s+\d{{1,2}},)?\s+(?:19|20)\d\d\b"
+    r"|\b(?:в|с|к|по|за|in|since|of|to)\s+(?:19|20)\d\d\b(?!\s+[a-zа-я]*(?:стат|работ|paper|abstr))"
+    r"|\b(?:19|20)\d\d(?=\s*(?:год|г\.|гг))",
+    re.IGNORECASE,
+)
 # A count: a whole number, "1 234" and "1,234" being one. Not a part of a name ("GPT-4",
 # "Qwen3.5"), a decimal or a percentage.
-_COUNT = re.compile(r"(?<![\w.,-])(?:\d{1,3}(?:[ ,\u00a0\u202f]\d{3})+|\d+)(?!\w|[.,]\d|-\w|\s?%)")
-_ISO_DAY = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
-# Days of a month and small numbers of anything say nothing about where a total came from.
+_COUNT = re.compile(
+    r"(?<![\w.,])(?<![^\W\d]-)(?:\d{1,3}(?:[ ,\u00a0\u202f]\d{3})+|\d+)"
+    r"(?!\w|[.,]\d|-[^\W\d]|\s?%)"
+)
+# "5,2 тыс.", "4.5k": a rounded count, which cannot be looked up in a result.
+_ROUNDED = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s?(?:тыс|млн)[а-я]*|k\b)", re.IGNORECASE)
+_PERCENT = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?(?=\s?%)")
+# Small numbers of anything say nothing about where a total came from.
 _SMALL = 31
 
 
-def _counts(text: str) -> set[int]:
+def _without_dates(text: str) -> str:
     for arxiv_id in ids_in_text(text):
         text = text.replace(arxiv_id, " ")
-    found = {int(re.sub(r"\D", "", number)) for number in _COUNT.findall(_ISO_DAY.sub(" ", text))}
-    return {number for number in found if number > _SMALL and not 1990 <= number <= 2100}
+    return _DATES.sub(" ", text)
+
+
+def _counts(text: str) -> list[int]:
+    return [int(re.sub(r"\D", "", number)) for number in _COUNT.findall(_without_dates(text))]
 
 
 def _numbers(value: Any) -> Iterator[int]:
-    """Every whole number inside a tool call's arguments or result."""
+    """Every whole number inside a tool call's arguments or result, in its texts too."""
     if isinstance(value, dict):
         value = list(value.values())
     if isinstance(value, list):
         for item in value:
             yield from _numbers(item)
+    elif isinstance(value, str):
+        yield from _counts(value)
     elif isinstance(value, int) and not isinstance(value, bool):
         yield value
 
 
-def counts_not_from_tools(answer: AgentAnswer) -> list[int]:
+def counts_not_from_tools(answer: AgentAnswer) -> list[str]:
     known = {n for call in answer.tool_calls for n in _numbers([call.arguments, call.result])}
     known |= {(p.date_to - p.date_from).days + 1 for p in answer.periods}  # "90 days"
     text = "\n".join([*(s.text for s in answer.statements), answer.limitation or ""])
-    return sorted(_counts(text) - known)
+    unknown = sorted({n for n in _counts(text) if n > _SMALL} - known)
+    return [*map(str, unknown), *dict.fromkeys(_ROUNDED.findall(_without_dates(text)))]
 
 
-def _month_given(month: dict, text: str) -> bool:
-    """Whether the text gives the month's mentions, or its share as a percentage."""
-    if re.search(rf"(?<![\w.,]){month['mentions']}(?![\w%]|[.,]\d|\s?%)", text):
-        return True
-    percent = Decimal(str(month["share"] or 0)) * 100
-    for written in re.findall(r"(?<![\w.,])\d+(?:[.,]\d+)?(?=\s?%)", text):
-        given = Decimal(written.replace(",", "."))
+def _months_given(months: list[dict], text: str) -> int:
+    """How many of the months have their mentions or their share in the text. Each figure
+    written stands for one month; whether it stands beside the right one is not checked."""
+    text = _without_dates(text)
+    counts = _counts(text)
+    percents = [Decimal(written.replace(",", ".")) for written in _PERCENT.findall(text)]
+    given = 0
+    for month in months:
+        share = Decimal(str(month["share"] or 0)) * 100
         # Within half of the last place written: a share is rounded in an answer.
-        if abs(given - percent) <= Decimal("0.5").scaleb(given.as_tuple().exponent):
-            return True
-    return False
+        near = [
+            p for p in percents if abs(p - share) <= Decimal("0.5").scaleb(p.as_tuple().exponent)
+        ]
+        if near:
+            percents.remove(min(near, key=lambda p: abs(p - share)))
+        elif month["mentions"] in counts:
+            counts.remove(month["mentions"])
+        else:
+            continue
+        given += 1
+    return given
 
 
 def _compare(answer: AgentAnswer, expect: Expect, result: dict) -> list[str]:
@@ -212,11 +276,8 @@ def _compare(answer: AgentAnswer, expect: Expect, result: dict) -> list[str]:
     reasons = []
     texts = [statement.text for statement in answer.statements]
     entities = result.get("entities") or []
-    named = 0
-    for entity in entities:
-        spellings = [entity["display_name"], entity["canonical_name"], *entity.get("spellings", [])]
-        # Each statement on its own, so that no name is put together from two of them.
-        named += any(_names(name, text) for name in spellings for text in texts)
+    # Each statement on its own, so that no name is put together from two of them.
+    named = _named(entities, texts)
     if named < (wanted := min(expect.names, len(entities))):
         reasons.append(f"names {named} of the call's {len(entities)} entities, {wanted} expected")
 
@@ -226,7 +287,7 @@ def _compare(answer: AgentAnswer, expect: Expect, result: dict) -> list[str]:
         reasons.append(f"cites {len(cited)} of the call's {len(found)} papers, {wanted} expected")
 
     months = [m for entity in entities[:1] for m in entity.get("months", []) if m["mentions"]]
-    given = sum(_month_given(month, "\n".join(texts)) for month in months)
+    given = _months_given(months, "\n".join(texts))
     if given < (wanted := min(expect.months, len(months))):
         reasons.append(f"gives {given} of the call's {len(months)} months, {wanted} expected")
 
@@ -252,29 +313,40 @@ def grade(answer: AgentAnswer, expect: Expect) -> list[str]:
 
     results = []
     if expect.calls_any:
-        fitting = [c for c in answer.tool_calls if any(e.fits(c) for e in expect.calls_any)]
+        needed = max(expect.names, expect.papers)
+        fitting = [
+            call
+            for call in answer.tool_calls
+            if any(expected.fits(call) for expected in expect.calls_any)
+            # A call that asked for less than the question needs would lower the bar.
+            and (call.arguments.get("limit") or needed) >= needed
+        ]
         results = [call.result for call in fitting if isinstance(call.result, dict)]
         if not results:
             made = "; ".join(_described(call) for call in answer.tool_calls) or "none"
             reasons.append(f"the expected call was not made; calls: {made}")
-    empty = bool(results) and not any(r.get("entities") or r.get("papers") for r in results)
+    filled = [r for r in results if r.get("entities") or r.get("papers")]
 
-    if empty and expect.declined is False:
+    if results and not filled and expect.declined is False:
         # Nothing to report is a fact of the data that day; the right answer says so.
-        if not answer.declined or "nothing_found" not in answer.limitation_reasons:
+        too_long = any(result.get("max_window_days") for result in results)
+        fitting_reasons = (
+            {"history_too_short"} if too_long else {"nothing_found", "incomplete_data"}
+        )
+        if not answer.declined or not fitting_reasons & set(answer.limitation_reasons):
             reasons.append("the expected call returned nothing, and the answer does not say so")
     else:
         if expect.declined is not None and answer.declined != expect.declined:
             got = f"declined: {limitation}" if answer.declined else "got statements"
             reasons.append(f"expected {'a refusal' if expect.declined else 'an answer'}, {got}")
-        elif results:
+        elif filled:
             # Of several fitting calls (a repeat with another limit) the best match counts.
-            reasons += min((_compare(answer, expect, result) for result in results), key=len)
+            reasons += min((_compare(answer, expect, result) for result in filled), key=len)
     if expect.reasons_any and not set(expect.reasons_any) & set(answer.limitation_reasons):
         given = ", ".join(answer.limitation_reasons) or "none"
         reasons.append(f"expected the reason {' or '.join(expect.reasons_any)}, given: {given}")
     if expect.only_counts_of_tools and (invented := counts_not_from_tools(answer)):
-        reasons.append(f"counts that no tool returned: {', '.join(map(str, invented))}")
+        reasons.append(f"counts that no tool returned: {', '.join(invented)}")
     return reasons
 
 
@@ -410,7 +482,7 @@ def _evaluate(
                 print(f"  {question.id} {attempt}: {'; '.join(reasons) or 'ok'}", flush=True)
                 # Not a failure: a difference the agent worked out is no invention. To be read.
                 if doubtful:
-                    print(f"    to check, no tool returned: {', '.join(map(str, doubtful))}")
+                    print(f"    to check, no tool returned: {', '.join(doubtful)}")
                 given = None if isinstance(answer, Failure) else answer.model_dump(mode="json")
                 log({"id": question.id, "attempt": attempt, "reasons": reasons, "answer": given})
             finished += 1

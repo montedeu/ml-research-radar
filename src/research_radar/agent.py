@@ -524,6 +524,7 @@ def _final(
         limitation = NO_ANSWER
     if incomplete:
         limitation = f"{limitation} {INCOMPLETE}".strip()
+        reasons = [*reasons, "incomplete_data"]
     return AgentAnswer(
         statements=statements,
         limitation=limitation or None,
