@@ -8,9 +8,19 @@ from itertools import count
 import anyio
 import pytest
 from langfuse import Langfuse
+from langfuse.span_filter import is_langfuse_span
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from test_agent import AS_OF, FakeModel, done_turn, draft, paper, served, tool_turn  # noqa: F401
+from test_agent import (  # noqa: F401
+    AS_OF,
+    INVENTED,
+    FakeModel,
+    done_turn,
+    draft,
+    paper,
+    served,
+    tool_turn,
+)
 
 from research_radar import tracing
 from research_radar.tracing import Tracing
@@ -54,14 +64,21 @@ def test_steps_of_a_question_are_one_trace(paper, recorded):  # noqa: F811
 
     # Sent before the answer: Cloud Run gives no CPU after it.
     spans = {span.name: span for span in exporter.get_finished_spans()}
-    assert set(spans) == {"question", "gather", "rising_entities", "answer"}
-    root = spans.pop("question")
+    assert set(spans) == {
+        "answer-question",
+        "gather-data",
+        "rising_entities",
+        "write-answer",
+        "check-citations",
+    }
+    root = spans.pop("answer-question")
     assert answer["trace_id"] == format(root.context.trace_id, "032x")
     assert {span.parent.span_id for span in spans.values()} == {root.context.span_id}
     assert {name: attribute(span, "type") for name, span in spans.items()} == {
-        "gather": "generation",
+        "gather-data": "generation",
         "rising_entities": "tool",
-        "answer": "generation",
+        "write-answer": "generation",
+        "check-citations": "guardrail",
     }
     assert json.loads(attribute(spans["rising_entities"], "input"))["window_days"] == 10
     assert "LoRA" in attribute(spans["rising_entities"], "output")
@@ -71,7 +88,7 @@ def test_model_call_has_its_tokens_and_cost(paper, recorded):  # noqa: F811
     tracing, exporter = recorded
     post(FakeModel([done_turn()], [draft(paper), draft(paper)]), tracing)
 
-    (written,) = [span for span in exporter.get_finished_spans() if span.name == "answer"]
+    (written,) = [span for span in exporter.get_finished_spans() if span.name == "write-answer"]
     assert json.loads(attribute(written, "usage_details")) == {"input": 1000, "output": 100}
     # 1000 at $0.10 and 100 at $0.50 a million.
     assert json.loads(attribute(written, "cost_details")) == {"total": pytest.approx(0.00015)}
@@ -96,10 +113,10 @@ def test_failure_is_recorded_by_its_type_only(paper, recorded):  # noqa: F811
 
     assert (response.status_code, response.json()) == (502, {"error": "ConnectionError"})
     spans = exporter.get_finished_spans()
-    assert {span.name for span in spans} == {"gather", "question"}
+    assert {span.name for span in spans} == {"gather-data", "answer-question"}
     for span in spans:
         assert "secret-host" not in span.to_json()
-    (gather,) = [span for span in spans if span.name == "gather"]
+    (gather,) = [span for span in spans if span.name == "gather-data"]
     assert attribute(gather, "level") == "ERROR"
     assert attribute(gather, "status_message") == "ConnectionError"
 
@@ -119,10 +136,10 @@ def test_questions_at_the_same_time_do_not_mix(paper, recorded):  # noqa: F811
     anyio.run(run)
 
     spans = exporter.get_finished_spans()
-    roots = {span.context.trace_id: span for span in spans if span.name == "question"}
+    roots = {span.context.trace_id: span for span in spans if span.name == "answer-question"}
     assert len(roots) == 3
     for span in spans:
-        if span.name == "gather":
+        if span.name == "gather-data":
             root = roots[span.context.trace_id]
             assert json.loads(json.dumps(attribute(root, "input"))) in attribute(span, "input")
 
@@ -178,7 +195,20 @@ def test_without_the_keys_nothing_is_recorded(paper, monkeypatch, caplog):  # no
     assert (answer["verified"], answer["trace_id"]) == (True, None)
 
 
-def test_keys_are_passed_without_the_line_end_of_a_secret(monkeypatch):
+@pytest.mark.parametrize(
+    "cloud, environment, revision",
+    [
+        ({}, "development", None),
+        (
+            {"K_SERVICE": "radar-agent", "K_REVISION": "radar-agent-1"},
+            "production",
+            "radar-agent-1",
+        ),
+    ],
+)
+def test_client_gets_the_keys_without_a_line_end_and_where_it_runs(
+    monkeypatch, cloud, environment, revision
+):
     given = {}
     monkeypatch.setattr(tracing, "Langfuse", lambda **options: given.update(options))
 
@@ -187,10 +217,18 @@ def test_keys_are_passed_without_the_line_end_of_a_secret(monkeypatch):
             "LANGFUSE_PUBLIC_KEY": "pk",
             "LANGFUSE_SECRET_KEY": "sk\n",
             "LANGFUSE_BASE_URL": "https://langfuse.test",
+            **cloud,
         }
     )
 
-    assert given == {"public_key": "pk", "secret_key": "sk", "base_url": "https://langfuse.test"}
+    assert given == {
+        "public_key": "pk",
+        "secret_key": "sk",
+        "base_url": "https://langfuse.test",
+        "environment": environment,
+        "release": revision,
+        "should_export_span": is_langfuse_span,
+    }
 
 
 def test_score_goes_to_the_trace_of_the_answer():
@@ -212,3 +250,61 @@ def test_score_goes_to_the_trace_of_the_answer():
             "comment": "names 0",
         }
     ]
+
+
+def test_trace_reads_as_question_and_answer_with_the_facts_beside(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+    post(FakeModel([tool_turn(), done_turn()], [draft(paper)]), tracing, "What rises?")
+
+    (root,) = [span for span in exporter.get_finished_spans() if span.name == "answer-question"]
+    assert attribute(root, "input") == "What rises?"
+    assert attribute(root, "output") == f"LoRA is mentioned more often. [{paper}]"
+    metadata = {key: value for key, value in root.attributes.items() if ".metadata." in key}
+    assert metadata["langfuse.observation.metadata.verified"] in (True, "true", "True")
+
+
+def test_model_call_shows_all_it_was_given_and_the_check_what_it_found(paper, recorded):  # noqa: F811
+    tracing, exporter = recorded
+    post(FakeModel([tool_turn(), done_turn()], [draft(INVENTED), draft(paper)]), tracing)
+
+    spans = sorted(exporter.get_finished_spans(), key=lambda span: span.start_time)
+    first = next(span for span in spans if span.name == "gather-data")
+    system, question = json.loads(attribute(first, "input"))
+    assert (system["role"], question["role"]) == ("system", "user")
+    assert "Entities have no hierarchy" in system["content"]
+    asked = json.loads(attribute(first, "output"))
+    assert asked["role"] == "assistant" and "rising_entities" in json.dumps(asked["content"])
+    assert json.loads(attribute(first, "model.parameters"))["effort"] == "medium"
+    checks = [json.loads(attribute(s, "output")) for s in spans if s.name == "check-citations"]
+    assert [check["passed"] for check in checks] == [False, True]
+    assert INVENTED in checks[0]["violations"][0]
+    assert "fix-answer" in {span.name for span in spans}
+
+
+def test_spans_of_other_libraries_are_not_sent(monkeypatch):
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    build = tracing.Langfuse
+    monkeypatch.setattr(
+        tracing,
+        "Langfuse",
+        lambda **options: build(**options, tracer_provider=provider, span_exporter=exporter),
+    )
+    on = tracing.from_environment(
+        {
+            "LANGFUSE_PUBLIC_KEY": "pk-test-others",
+            "LANGFUSE_SECRET_KEY": "sk",
+            "LANGFUSE_BASE_URL": "http://langfuse.test",
+        }
+    )
+
+    # As the MCP library does; the attribute makes Langfuse take it by default.
+    others = provider.get_tracer("mcp-python-sdk")
+    attributes = {"gen_ai.tool.name": "rising_entities"}
+    with (
+        on.step("agent", "answer-question", "?"),
+        others.start_as_current_span("tools/call", attributes=attributes),
+    ):
+        pass
+    anyio.run(on.send)
+
+    assert [span.name for span in exporter.get_finished_spans()] == ["answer-question"]

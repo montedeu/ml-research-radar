@@ -286,10 +286,23 @@ def _graph(
     usage = Usage()
     schemas = {tool["name"]: tool["input_schema"] for tool in tools}
 
+    def model_step(name: str, messages: list, **metadata: Any):
+        """A model call with all it was given: the system prompt goes with every request."""
+        return tracing.step(
+            "generation",
+            name,
+            [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+            model=AGENT_MODEL,
+            model_parameters={"effort": AGENT_EFFORT, "max_tokens": AGENT_MAX_OUTPUT_TOKENS},
+            metadata=metadata or None,
+        )
+
     async def gather(state: _State) -> _State:
-        with tracing.step("generation", "gather", state["messages"], model=AGENT_MODEL) as step:
+        with model_step("gather-data", state["messages"], tools=sorted(schemas)) as step:
             turn = await model.gather(SYSTEM_PROMPT, state["messages"], tools)
-            step.result(turn.content)
+            step.result(
+                {"role": "assistant", "content": turn.content}, stop_reason=turn.stop_reason
+            )
             step.tokens(AGENT_MODEL, turn.input_tokens, turn.output_tokens)
         usage.count(turn)
         # The blocks go back exactly as returned: thinking blocks must stay as they were.
@@ -350,18 +363,25 @@ def _graph(
         return _data_message(question, day, state["records"], state["incomplete"])
 
     async def write(name: str, messages: list) -> Reply:
-        with tracing.step("generation", name, messages, model=AGENT_MODEL) as step:
+        with model_step(name, messages) as step:
             reply = await model.answer(SYSTEM_PROMPT, messages)
-            step.result(reply.text)
+            step.result({"role": "assistant", "content": reply.text}, stop_reason=reply.stop_reason)
             step.tokens(AGENT_MODEL, reply.input_tokens, reply.output_tokens)
         return reply
 
     async def write_answer(state: _State) -> _State:
-        reply = await write("answer", [data_message(state)])
+        reply = await write("write-answer", [data_message(state)])
         usage.count(reply)
         return {"reply": reply, "draft": reply.draft}
 
     async def check_answer(state: _State) -> _State:
+        with tracing.step("guardrail", "check-citations", state["draft"]) as step:
+            update = checked(state)
+            found = [violation.message for violation in update["violations"]]
+            step.result({"passed": not found, "violations": found})
+        return update
+
+    def checked(state: _State) -> _State:
         if state["draft"] is None:
             message = (
                 "The answer was cut off at the length limit."
@@ -393,7 +413,7 @@ def _graph(
                 f"{listed}\nWrite the whole answer again without them.",
             }
         )
-        reply = await write("fix", messages)
+        reply = await write("fix-answer", messages)
         usage.count(reply)
         # A fix that did not parse leaves the previous answer, marked by its violations.
         return {"reply": reply, "draft": reply.draft or state["draft"], "fixed": True}

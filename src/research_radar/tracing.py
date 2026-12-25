@@ -1,5 +1,7 @@
 """What the agent did for each question, step by step, in Langfuse (docs/adr/0006).
 
+The names of the steps are used by filters and dashboards there: renaming one breaks them.
+
 Off unless the three LANGFUSE_* variables are set. The agent's work never depends on it: what
 cannot be sent is lost, and the answer goes out all the same.
 """
@@ -14,6 +16,7 @@ from typing import Any
 import anyio
 import anyio.to_thread
 from langfuse import Langfuse
+from langfuse.span_filter import is_langfuse_span
 
 from research_radar.settings import (
     AGENT_LONG_PROMPT_FACTOR,
@@ -38,10 +41,12 @@ class Step:
     def trace_id(self) -> str | None:
         return self._observation.trace_id if self._observation else None
 
-    def result(self, output: Any, *, error: str | None = None) -> None:
+    def result(self, output: Any, *, error: str | None = None, **metadata: Any) -> None:
         if self._observation:
-            failed = {"level": "ERROR", "status_message": error} if error else {}
-            self._observation.update(output=output, **failed)
+            fields = {"level": "ERROR", "status_message": error} if error else {}
+            if metadata:
+                fields["metadata"] = metadata
+            self._observation.update(output=output, **fields)
 
     def tokens(self, model: str, input_tokens: int, output_tokens: int) -> None:
         if self._observation:
@@ -113,4 +118,16 @@ def from_environment(environ: Mapping[str, str] = os.environ) -> Tracing:
             log.warning("tracing is off: %s not set", missing)
         return Tracing()
     public_key, secret_key, base_url = (environ[name].strip() for name in VARIABLES)
-    return Tracing(Langfuse(public_key=public_key, secret_key=secret_key, base_url=base_url))
+    # Cloud Run sets both: what a developer asks at home stays out of the service's figures,
+    # and a change in them can be tied to the revision that brought it.
+    in_cloud = bool(environ.get("K_SERVICE"))
+    client = Langfuse(
+        public_key=public_key,
+        secret_key=secret_key,
+        base_url=base_url,
+        environment="production" if in_cloud else "development",
+        release=environ.get("K_REVISION"),
+        # Only the steps recorded here: the MCP library opens spans of its own.
+        should_export_span=is_langfuse_span,
+    )
+    return Tracing(client)

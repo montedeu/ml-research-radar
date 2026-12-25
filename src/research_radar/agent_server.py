@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
-from research_radar.agent import AgentModel, AnthropicAgentModel, answer_question
+from research_radar.agent import AgentAnswer, AgentModel, AnthropicAgentModel, answer_question
 from research_radar.bearer import HEALTH_PATH, BearerToken
 from research_radar.settings import (
     AGENT_MAX_QUESTION_CHARS,
@@ -77,6 +77,15 @@ class MinuteLimit:
         return None
 
 
+def as_text(answer: AgentAnswer) -> str:
+    """The answer as a person reads it, for the list of traces."""
+    lines = [
+        f"{statement.text} [{', '.join(c.arxiv_id for c in statement.citations)}]"
+        for statement in answer.statements
+    ]
+    return "\n".join([*lines, *([answer.limitation] if answer.limitation else [])])
+
+
 def application(
     *,
     model: AgentModel,
@@ -118,7 +127,13 @@ def application(
             # Cancels the graph, so that no further model call follows.
             with (
                 anyio.fail_after(AGENT_QUESTION_TIMEOUT_SECONDS) as deadline,
-                tracing.step("agent", "question", asked.question) as step,
+                tracing.step(
+                    "agent",
+                    "answer-question",
+                    asked.question,
+                    # The question set asks for the results: its traces can be told apart.
+                    metadata={"with_tool_results": asked.include_tool_results},
+                ) as step,
             ):
                 answer = await answer_question(
                     asked.question,
@@ -130,7 +145,12 @@ def application(
                     tracing=tracing,
                 )
                 answer.trace_id = step.trace_id
-                step.result(answer.model_dump(mode="json", exclude={"tool_calls"}))
+                step.result(
+                    as_text(answer),
+                    **answer.model_dump(
+                        mode="json", exclude={"statements", "limitation", "tool_calls"}
+                    ),
+                )
         except Exception as error:
             log.exception("a question could not be answered")
             # Past the deadline whatever came out is its doing, wrapped or not.
