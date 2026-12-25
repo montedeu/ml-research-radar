@@ -34,6 +34,7 @@ from research_radar.settings import (
     AGENT_MAX_OUTPUT_TOKENS,
     AGENT_MAX_TOOL_ROUNDS,
     AGENT_MODEL,
+    HISTORY_START,
 )
 
 QUESTIONS_PATH = Path(__file__).parent / "data" / "agent_questions.json"
@@ -142,7 +143,8 @@ def _whole(value: Any) -> Any:
 def _alternatives(name: str, given: Any) -> list[Any]:
     """The parts of a web-search query joined with OR: each must be one the question means, or
     the search was for something else as well."""
-    return re.split(r"\bOR\b", given) if name == "query" and isinstance(given, str) else [given]
+    # The tool's search reads "or" in any case.
+    return re.split(r"(?i)\bOR\b", given) if name == "query" and isinstance(given, str) else [given]
 
 
 def _same(name: str, given: Any, accepted: Any, as_of: str | None) -> bool:
@@ -204,16 +206,18 @@ def _named(entities: list[dict], texts: list[str]) -> int:
 
 
 _MONTHS = (
-    r"(?:январ|феврал|март|апрел|ма[йея]\b|июн|июл|август|сентябр|октябр|ноябр|декабр"
-    r"|jan|feb|mar|apr|may\b|jun|jul|aug|sep|oct|nov|dec)[a-zа-я]*\.?"
+    r"(?:(?:январ|феврал|март|апрел|июн|июл|август|сентябр|октябр|ноябр|декабр)[а-я]*|ма[йея]"
+    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b"
 )
-# Days, months and years: numbers that are no count. A year followed by what is counted is one:
-# "2050 статей", "of 2050 LoRA papers".
+# The years the database holds papers of: always a year. Any other number is a count.
+_YEARS = "|".join(str(year) for year in range(HISTORY_START.year, HISTORY_START.year + 10))
+# Days, months and years: numbers that are no count. The day and the month stand on one line,
+# or the count of one month would be a day of the next ("Январь: 40", then "Февраль: 55").
 _DATES = re.compile(
     r"\b(?:19|20)\d\d-(?:0[1-9]|1[0-2])(?:-\d{2})?(?!\d)"
-    rf"|\b\d{{1,2}}\s+{_MONTHS}"
-    r"|\b(?:199\d|20\d\d)\b"
-    r"(?!(?:\s+[\w-]+)?\s+(?:стат|работ|публикац|аннотац|упомин|paper|article|abstract|mention))",
+    rf"|\b\d{{1,2}}[ \u00a0]+{_MONTHS}"
+    rf"|\b(?:{_YEARS})\b",
     re.IGNORECASE,
 )
 # A count: a whole number, "1 234" and "1,234" being one. Not a part of a name ("GPT-4",
@@ -225,6 +229,7 @@ _COUNT = re.compile(
 # "5,2 тыс.", "4.5k": a rounded count, which cannot be looked up in a result.
 _ROUNDED = re.compile(r"\b\d+(?:[.,]\d+)?(?:\s?(?:тыс|млн)[а-я]*|k\b)", re.IGNORECASE)
 _PERCENT = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?(?=\s?%)")
+_FRACTION = re.compile(r"(?<![\w.,])0[.,](\d{2,})(?!\w|[.,]\d|\s?%)")
 # Small numbers of anything say nothing about where a total came from.
 _SMALL = 31
 
@@ -266,6 +271,8 @@ def _months_given(months: list[dict], text: str) -> int:
     text = _without_dates(text)
     counts = _counts(text)
     percents = [Decimal(written.replace(",", ".")) for written in _PERCENT.findall(text)]
+    # A share as the tool writes it: 0.0275.
+    percents += [Decimal(f"0.{digits}").scaleb(2) for digits in _FRACTION.findall(text)]
 
     def near(month: dict) -> list[Decimal]:
         # Within half of the last place written: a share is rounded in an answer.
@@ -319,8 +326,14 @@ def _compare(answer: AgentAnswer, expect: Expect, result: dict) -> list[str]:
     if len(cited) < (wanted := min(expect.papers, len(found))):
         reasons.append(f"cites {len(cited)} of the call's {len(found)} papers, {wanted} expected")
 
-    months = [m for entity in entities[:1] for m in entity.get("months", []) if m["mentions"]]
-    given = _months_given(months, "\n".join(texts))
+    # A name under two types has two histories; either is an answer.
+    histories = [
+        [month for month in entity.get("months", []) if month["mentions"]] for entity in entities
+    ] or [[]]
+    given, months = max(
+        ((_months_given(months, "\n".join(texts)), months) for months in histories),
+        key=lambda pair: (pair[0], len(pair[1])),
+    )
     if given < (wanted := min(expect.months, len(months))):
         reasons.append(f"gives {given} of the call's {len(months)} months, {wanted} expected")
 

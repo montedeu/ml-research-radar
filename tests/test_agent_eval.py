@@ -257,12 +257,23 @@ def test_papers_must_be_those_of_the_call():
         "LoRA: 40 в январе, 55 в феврале, 61 в марте.",
         "LoRA: 2,0% в январе, 2,75 % в феврале, 3.1% в марте.",
         "LoRA: 2% в январе, 2.8% в феврале, 3% в марте.",
+        "LoRA:\nЯнварь: 40\nФевраль: 55\nМарт: 61",
+        "LoRA: 0,020 в январе; 0,0275 в феврале; 0.031 в марте.",
     ],
 )
 def test_months_are_given_by_count_or_by_share(text):
     call = history(m01=(40, 0.02), m02=(55, 0.0275), m03=(61, 0.0305))
 
     assert agent_eval.grade(answer(text, calls=[call]), shipped("history-lora")) == []
+
+
+def test_either_history_of_a_name_with_two_types_is_an_answer():
+    call = history(m01=(40, 0.02), m02=(55, 0.0275), m03=(61, 0.0305))
+    other = history(m01=(5, 0.0025), m02=(7, 0.0035), m03=(9, 0.0045)).result["entities"][0]
+    call.result["entities"].insert(0, other)
+
+    given = answer("LoRA: 40, 55, 61.", calls=[call])
+    assert agent_eval.grade(given, shipped("history-lora")) == []
 
 
 def test_wrong_month_figures_are_not_taken_for_the_right_ones():
@@ -341,6 +352,8 @@ def test_longer_name_does_not_name_the_shorter_one_inside_it():
         "2050 статей",
         "всего в 2050 аннотациях",
         "of 2050 LoRA papers",
+        "2050 исследований",
+        "95 separate papers",
         "5,2 тыс. статей",
         "4.5k papers",
         "3000-5000 статей",
@@ -362,7 +375,12 @@ def test_sum_is_found_however_it_is_written(sum_written):
 
 
 @pytest.mark.parametrize(
-    "query", ['"machine translation"', '"machine translation" OR "neural machine translation"']
+    "query",
+    [
+        '"machine translation"',
+        '"machine translation" OR "neural machine translation"',
+        '"machine translation" or NMT',
+    ],
 )
 def test_query_may_use_the_syntax_the_tool_offers(query):
     call = search("2612.00001", entity=None, query=query, date_from="2026-11-24")
@@ -428,7 +446,14 @@ def test_describing_ending_keeps_the_name(text):
 
 
 @pytest.mark.parametrize(
-    "text", ["между 2025 и 2026 годами", "за весь 2026", "2025–2026 годы", "в ноябре 2025"]
+    "text",
+    [
+        "за 2026 год статей мало",
+        "между 2025 и 2026 годами",
+        "за весь 2026",
+        "2025–2026 годы",
+        "в ноябре 2025",
+    ],
 )
 def test_year_is_not_an_invented_count(text):
     given = refusal(f"Не складываются, даже {text}.", "no_hierarchy")
