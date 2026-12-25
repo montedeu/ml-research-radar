@@ -130,8 +130,8 @@ def test_questions_at_the_same_time_do_not_mix(paper, recorded):  # noqa: F811
 class Echo:
     """Answers every question at once, giving the others a turn in between."""
 
-    def __init__(self, paper):
-        self.paper = paper
+    def __init__(self, cited):
+        self.cited = cited
 
     async def gather(self, system, messages, tools):
         await anyio.sleep(0.01)
@@ -139,7 +139,7 @@ class Echo:
 
     async def answer(self, system, messages):
         await anyio.sleep(0.01)
-        return await FakeModel([], [draft(self.paper)]).answer(system, messages)
+        return await FakeModel([], [draft(self.cited)]).answer(system, messages)
 
 
 def test_answer_does_not_wait_for_a_langfuse_that_hangs(paper, monkeypatch):  # noqa: F811

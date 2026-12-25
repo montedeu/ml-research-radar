@@ -80,6 +80,23 @@ curl -s http://127.0.0.1:8081/ask -H "Authorization: Bearer $AGENT_TOKEN" \
   -H 'Content-Type: application/json' -d '{"question": "What is rising in cs.CL?"}'
 ```
 
+### Наблюдение за агентом (Langfuse)
+
+С ключами Langfuse Cloud агент записывает каждый вопрос по шагам: вызовы модели с токенами и ценой, вызовы инструментов с параметрами и результатом, ответ. Наружу уходят тексты вопросов, ответов и данные инструментов; у ошибок — только тип, токенов сервиса там нет. Идентификатор записи — `trace_id` в ответе. Без ключей всё работает как прежде. Сбой Langfuse ответ не ломает: перед ответом агент ждёт отправки не дольше пяти секунд, неотправленное теряется. Если те же три переменные `LANGFUSE_*` заданы у `radar agent-eval`, оценка каждого ответа приходит к его записи.
+
+Включение, один раз:
+
+```bash
+export CLOUDSDK_CORE_PROJECT=<проект>
+gcloud secrets create langfuse-secret-key --replication-policy=automatic
+read -rs key && printf %s "$key" | gcloud secrets versions add langfuse-secret-key --data-file=-; unset key
+gcloud secrets add-iam-policy-binding langfuse-secret-key \
+  --member=serviceAccount:<GCP_AGENT_SA> --role=roles/secretmanager.secretAccessor
+gh variable set LANGFUSE_BASE_URL --body https://cloud.langfuse.com
+gh variable set LANGFUSE_PUBLIC_KEY --body pk-lf-…   # последней: она включает запись
+gh workflow run deploy.yml
+```
+
 ### Набор вопросов
 
 `radar agent-eval --url URL` задаёт агенту по адресу `URL` 15 вопросов из `src/research_radar/data/agent_questions.json`. Проверяется агент, а не правильность трендов (ADR 0006): нужный ли инструмент он вызвал и с какими параметрами, и передал ли то, что инструмент вернул. Набор на настоящем агенте ещё не запускался (#15).
