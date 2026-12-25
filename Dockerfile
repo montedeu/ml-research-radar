@@ -30,6 +30,8 @@ RUN groupadd -r appgroup && useradd -r -g appgroup appuser
 WORKDIR /app
 
 COPY --from=build /app/.venv .venv
+# The gold set, for `radar measure` as a job run: it needs the database, which only the jobs reach.
+COPY gold/*.jsonl gold/
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1

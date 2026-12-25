@@ -5,6 +5,7 @@
 !pyproject.toml
 !uv.lock
 !src/
+!gold/
 
 # Exceptions inside the allowed directories.
 **/__pycache__
