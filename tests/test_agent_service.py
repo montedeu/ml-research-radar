@@ -352,6 +352,7 @@ def run_step(tmp_path, name, **environment):
             "MCP_SERVICE": "radar-mcp",
             "AGENT_SERVICE": "radar-agent",
             "RUNTIME_SA": "runtime",
+            "AGENT_SA": "agent",
             "IMAGE": "image",
             "SERVICE": "",
             "DESCRIBE_FAILS": "",
@@ -413,6 +414,23 @@ def test_deploy_next_to_a_serving_revision_gets_no_traffic(tmp_path, name):
         f"run services list --region=europe-west1 --filter=metadata.name={service}"
         " --format=value(metadata.name)"
     ]
+
+
+@pytest.mark.parametrize(
+    "name, account", [(DEPLOY_STEPS[0], "runtime"), (DEPLOY_STEPS[1], "agent")]
+)
+def test_each_service_runs_on_its_own_account(tmp_path, name, account):
+    code, calls, _ = run_step(tmp_path, name, SERVICE=SERVING)
+
+    assert code == 0
+    assert f"--service-account {account} " in deploy_call(calls)
+
+
+def test_agent_is_not_deployed_on_the_default_account(tmp_path):
+    code, calls, _ = run_step(tmp_path, DEPLOY_STEPS[1], SERVICE=SERVING, AGENT_SA="")
+
+    assert code == 1
+    assert not [call for call in calls if call.startswith("run deploy ")]
 
 
 @pytest.mark.parametrize("name", DEPLOY_STEPS)
