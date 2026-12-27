@@ -12,13 +12,16 @@ unset VIRTUAL_ENV
 parts=8
 [[ -z "${TEST_DATABASE_URL:-}" ]] || parts=1
 pids=()
-logs=$(mktemp -d)
-# Interrupted, pytest does not always stop the Postgres it started. Everything the parts start
-# has $logs in its command line, so what is left of this run, and only of it, is found by that.
+# Without its own directory the cleanup below would match other runs.
+logs=$(mktemp -d) && [[ -n "$logs" ]] || { echo "no temporary directory"; exit 1; }
+# Interrupted, pytest does not always stop the Postgres it started. The pytest and Postgres
+# processes of this run, and only of it, have $logs in their command line.
 finish() {
+  trap '' INT TERM
   pkill -TERM -f -- "pytest .*$logs/" 2>/dev/null
   if pkill -INT -f -- "-D $logs/"; then
     for _ in $(seq 50); do pgrep -f -- "-D $logs/" >/dev/null || break; sleep 0.1; done
+    pkill -KILL -f -- "-D $logs/"
   fi
   rm -rf "$logs"
 }

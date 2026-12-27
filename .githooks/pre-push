@@ -4,7 +4,7 @@
 # Enabled with: git config core.hooksPath .githooks
 set -uo pipefail
 hooks=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) && [[ -n "$tmp" ]] || { echo "pre-push: no temporary directory" >&2; exit 1; }
 cleanup() { git worktree remove --force "$tmp/tree" 2>/dev/null; rm -rf "$tmp"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM

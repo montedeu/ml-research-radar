@@ -25,9 +25,9 @@ print_log() {
   local read state entries= before= quiet=0
   local again="again: CLOUDSDK_CORE_PROJECT=$CLOUDSDK_CORE_PROJECT CLOUDSDK_RUN_REGION=$CLOUDSDK_RUN_REGION $0 --log $1"
   for _ in $(seq 15); do
-    read=$(gcloud logging read "$filter" --freshness=30d --order=asc --format=json) \
+    read=$(gcloud logging read "$filter" --order=asc --format=json) \
       && state=$(jq -r '"\(length) \(any(.[]; .textPayload // "" | startswith("Container called exit")))"' <<<"$read") \
-      || break
+      || { quiet=0; sleep "$pause"; continue; }
     entries=$read
     if [[ "$state" == "$before" && "$state" == *true ]]; then ((++quiet)); else quiet=0; fi
     (( quiet < 3 )) || break
