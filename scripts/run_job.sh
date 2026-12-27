@@ -20,7 +20,7 @@ command -v jq >/dev/null || { echo "jq is not installed" >&2; exit 1; }
 # A container that was killed never writes it.
 print_log() {
   local filter="resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$1\""
-  local entries found= count= before=
+  local again="again: $0 --log $1" found= entries= read count before= settled=
   for _ in $(seq 15); do
     found=$(gcloud logging read "$filter AND textPayload:\"Container called exit\"" \
       --freshness=30d --limit=1 --format='value(textPayload)') || break
@@ -29,17 +29,18 @@ print_log() {
   done
   # The exit line may become readable before the lines above it: read until nothing is added.
   for _ in $(seq 6); do
-    entries=$(gcloud logging read "$filter" --freshness=30d --order=asc --format=json) \
-      && count=$(jq length <<<"$entries") || { entries=; break; }
-    [[ "$count" != "$before" ]] || break
+    read=$(gcloud logging read "$filter" --freshness=30d --order=asc --format=json) \
+      && count=$(jq length <<<"$read") || break
+    entries=$read
+    [[ "$count" != "$before" ]] || { settled=1; break; }
     before=$count
     sleep "$pause"
   done
-  [[ -n "$entries" ]] \
-    && jq -r '.[] | .textPayload // .jsonPayload.message // (.jsonPayload | select(.) | tojson)' <<<"$entries" \
-    || { echo "could not read the log; again: $0 --log $1" >&2; return 3; }
-  [[ -n "$found" ]] \
-    || { echo "the log has no exit line, its end may be missing; again: $0 --log $1" >&2; return 3; }
+  [[ -n "$entries" ]] || { echo "could not read the log; $again" >&2; return 3; }
+  jq -r '.[] | .textPayload // .jsonPayload.message // (.jsonPayload | select(.) | tojson)' \
+    <<<"$entries" || { echo "could not print the log; $again" >&2; return 3; }
+  [[ -n "$found" && -n "$settled" ]] \
+    || { echo "the end of the log may be missing; $again" >&2; return 3; }
 }
 
 if [[ "${1:-}" == --log ]]; then
