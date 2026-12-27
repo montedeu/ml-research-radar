@@ -7,7 +7,10 @@
 # For commands that end by themselves; a file written with --out stays in the job.
 # A command that spends money spends it here too.
 # Exits 1 when the job failed, was cancelled or its state is unknown; 3 when the job
-# succeeded but its log could not be read in full.
+# succeeded but its log could not be read or lacks its last line. With --log the exit code
+# is about the log only.
+# Cloud Logging does not say when a log is complete. The log is printed once it has its last
+# line and has not grown for three pauses (15 s); a line that comes later is missed.
 set -uo pipefail
 : "${CLOUDSDK_CORE_PROJECT:?set it to the Google Cloud project}"
 : "${CLOUDSDK_RUN_REGION:?set it to the region of the job}"
@@ -16,17 +19,18 @@ job=radar-collect
 pause=${RUN_JOB_PAUSE:-5}
 command -v jq >/dev/null || { echo "jq is not installed" >&2; exit 1; }
 
-# Entries arrive after the execution ends, not strictly in order. The log is whole when it holds
-# "Container called exit" and a second read adds nothing; a killed container never writes that.
+# "Container called exit" is the last line; a killed container never writes it.
 print_log() {
   local filter="resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$1\""
-  local again="again: $0 --log $1" read state entries= before= whole=
+  local read state entries= before= quiet=0
+  local again="again: CLOUDSDK_CORE_PROJECT=$CLOUDSDK_CORE_PROJECT CLOUDSDK_RUN_REGION=$CLOUDSDK_RUN_REGION $0 --log $1"
   for _ in $(seq 15); do
     read=$(gcloud logging read "$filter" --freshness=30d --order=asc --format=json) \
       && state=$(jq -r '"\(length) \(any(.[]; .textPayload // "" | startswith("Container called exit")))"' <<<"$read") \
       || break
     entries=$read
-    [[ "$state" != "$before" || "$state" != *true ]] || { whole=1; break; }
+    if [[ "$state" == "$before" && "$state" == *true ]]; then ((++quiet)); else quiet=0; fi
+    (( quiet < 3 )) || break
     before=$state
     sleep "$pause"
   done
@@ -34,14 +38,14 @@ print_log() {
   jq -r '.[] | .textPayload // (.jsonPayload | select(.)
       | if keys == ["message"] then .message else tojson end)' <<<"$entries" \
     || { echo "could not print the log; $again" >&2; return 3; }
-  [[ -n "$whole" ]] || { echo "the end of the log may be missing; $again" >&2; return 3; }
+  (( quiet == 3 )) || { echo "the end of the log may be missing; $again" >&2; return 3; }
 }
 
 if [[ "${1:-}" == --log ]]; then
   print_log "${2:?name the execution}"
   exit
 fi
-(( $# )) || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2; }
+(( $# )) || { sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2; }
 
 # ^|^ makes | the separator of --args, so that an argument may hold a comma.
 for arg in "$@"; do
@@ -63,7 +67,7 @@ while [[ "$completed" == Unknown ]]; do
   else
     completed=Unknown
     (( ++unread < 10 )) \
-      || { echo "cannot read the state of $name; it may still run. Its log: $0 --log $name" >&2; exit 1; }
+      || { echo "cannot read the state of $name; it may still run" >&2; exit 1; }
   fi
 done
 print_log "$name"

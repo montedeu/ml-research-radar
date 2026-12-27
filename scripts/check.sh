@@ -13,8 +13,17 @@ parts=8
 [[ -z "${TEST_DATABASE_URL:-}" ]] || parts=1
 pids=()
 logs=$(mktemp -d)
-trap 'rm -rf "$logs"' EXIT
-trap '(( ${#pids[@]} )) && kill "${pids[@]}" 2>/dev/null; wait; exit 130' INT TERM
+# Interrupted, pytest does not always stop the Postgres it started. Everything the parts start
+# has $logs in its command line, so what is left of this run, and only of it, is found by that.
+finish() {
+  pkill -TERM -f -- "pytest .*$logs/" 2>/dev/null
+  if pkill -INT -f -- "-D $logs/"; then
+    for _ in $(seq 50); do pgrep -f -- "-D $logs/" >/dev/null || break; sleep 0.1; done
+  fi
+  rm -rf "$logs"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
 failed=0
 
 uv sync --locked --quiet || exit 1
@@ -30,7 +39,7 @@ mapfile -t files < <(find tests -name 'test_*.py' -o -name '*_test.py' | sort)
 for ((part = 0; part < parts; part++)); do
   own=()
   for ((i = part; i < ${#files[@]}; i += parts)); do own+=("${files[i]}"); done
-  uv run pytest -q "${own[@]}" >"$logs/$part" 2>&1 &
+  uv run pytest -q --basetemp="$logs/part$part" "${own[@]}" >"$logs/$part" 2>&1 &
   pids+=($!)
 done
 for part in "${!pids[@]}"; do
