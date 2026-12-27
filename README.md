@@ -156,7 +156,7 @@ uv run alembic -c alembic.ini revision --rev-id 0002 -m "описание"
 ./scripts/provision.sh
 ```
 
-Любая команда `radar` в облаке, с ожиданием конца и печатью журнала (платные команды платны и здесь):
+Команда `radar` в облаке, с ожиданием конца и печатью журнала. Подходят команды, которые сами завершаются и печатают результат: файл из `--out` остаётся в задаче. Платные команды платны и здесь:
 
 ```bash
 CLOUDSDK_CORE_PROJECT=<проект> CLOUDSDK_RUN_REGION=europe-west1 scripts/run_job.sh measurements

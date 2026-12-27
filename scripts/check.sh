@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
-# The checks CI's `checks` job runs: lint, format and the whole test suite, the test files
-# split into eight parts that run at once (each part starts its own Postgres).
-# Exits 1 when anything failed. .githooks/pre-push runs it before every push.
+# Lint, format and the whole test suite, as in CI's `checks` job; the test files are split
+# into eight parts that run at once, each with its own Postgres.
+# Exits 1 when anything failed. .githooks/pre-push runs it on every pushed commit.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 # Inside a git hook these point at this repository, and tests that call git would use it.
 unset $(git rev-parse --local-env-vars)
+# The parts would migrate one shared database under each other's feet.
+unset TEST_DATABASE_URL VIRTUAL_ENV
 
 parts=8
+pids=()
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
+trap '(( ${#pids[@]} )) && kill "${pids[@]}" 2>/dev/null; wait; exit 130' INT TERM
 failed=0
 
 uv sync --locked --quiet || exit 1
 uv run ruff check --quiet --output-format concise || failed=1
 uv run ruff format --check --quiet || { echo "format: run uv run ruff format"; failed=1; }
 
-mapfile -t files < <(find tests -name 'test_*.py' | sort)
+# Both names pytest collects by default.
+mapfile -t files < <(find tests -name 'test_*.py' -o -name '*_test.py' | sort)
 (( ${#files[@]} >= parts )) || { echo "only ${#files[@]} test files found"; exit 1; }
-pids=()
 for ((part = 0; part < parts; part++)); do
   own=()
   for ((i = part; i < ${#files[@]}; i += parts)); do own+=("${files[i]}"); done

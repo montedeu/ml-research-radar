@@ -8,14 +8,14 @@ READ = re.compile(r"gcloud\s+secrets\s+versions\s+access")
 
 def unsafe_reads(text):
     """The commands that read a secret and would leave a copy of it in gcloud's own log."""
-    commands = text.replace("\\\n", " ").splitlines()
+    commands = re.split(r"[\n;|&()]", text.replace("\\\n", " "))
     return [
-        line.strip()
-        for line in commands
-        if (read := READ.search(line))
+        command.strip()
+        for command in commands
+        if (read := READ.search(command))
         and not (
-            "CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1" in line[: read.start()]
-            and "--no-log-http" in line[read.end() :]
+            "CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1" in command[: read.start()]
+            and "--no-log-http" in command[read.end() :]
         )
     ]
 
@@ -44,3 +44,4 @@ def test_unsafe_reads_are_seen():
     assert unsafe_reads(safe) == []
     assert unsafe_reads("gcloud secrets versions access latest --secret=a --no-log-http")
     assert unsafe_reads(safe.replace(" --no-log-http", ""))
+    assert len(unsafe_reads(f"{safe}; y=$(gcloud secrets versions access 1 --secret=b)")) == 1

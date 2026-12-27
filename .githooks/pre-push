@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# Refuses a push whose checks fail: lint, format, tests (scripts/check.sh, about 12 s).
+# Refuses a push whose commit fails lint, format or tests. Each pushed commit is checked out
+# into a temporary worktree, so files left uncommitted here change nothing.
 # Enabled with: git config core.hooksPath .githooks
-zero='^0+$'
-pushes=0
-while read -r _ sha _ _; do
-  [[ "$sha" =~ $zero ]] && continue # deletes a remote branch
-  pushes=1
-  [[ "$sha" == "$(git rev-parse HEAD)" ]] \
-    || echo "pre-push: checking the files checked out here, not ${sha:0:7}" >&2
-done
-(( pushes )) || exit 0
+set -uo pipefail
+hooks=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+cleanup() { git worktree remove --force "$tmp/tree" 2>/dev/null; rm -rf "$tmp"; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
-check="$(git rev-parse --show-toplevel)/scripts/check.sh"
-[[ -x "$check" ]] || { echo "pre-push: this branch has no scripts/check.sh, nothing checked" >&2; exit 0; }
-[[ -z "$(git status --porcelain)" ]] \
-  || echo "pre-push: uncommitted files are checked too; CI sees only the commit" >&2
-exec "$check" >&2
+checked=" "
+while read -r _ sha _ _; do
+  [[ "$sha" =~ ^0+$ ]] && continue # deletes a remote branch
+  sha=$(git rev-parse --verify --quiet "$sha^{commit}") || continue # a tag of something else
+  [[ "$checked" == *" $sha "* ]] && continue
+  checked+="$sha "
+  git worktree add --quiet --detach "$tmp/tree" "$sha" >&2 || exit 1
+  # A commit from before scripts/check.sh is checked with the hook's own copy of it.
+  [[ -x "$tmp/tree/scripts/check.sh" ]] || cp "$hooks/../scripts/check.sh" "$tmp/tree/scripts/check.sh" || exit 1
+  "$tmp/tree/scripts/check.sh" >&2 </dev/null || { echo "pre-push: ${sha:0:7} is not pushed" >&2; exit 1; }
+  git worktree remove --force "$tmp/tree"
+done
