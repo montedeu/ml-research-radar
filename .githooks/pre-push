@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Refuses a push whose commit fails lint, format or tests. Each pushed commit is checked out
-# into a temporary worktree, so files left uncommitted here change nothing.
+# Refuses a push when the tip of a pushed ref fails lint, format or tests. The commit is checked
+# out into a temporary worktree, so files left uncommitted here change nothing.
 # Enabled with: git config core.hooksPath .githooks
 set -uo pipefail
 hooks=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +17,9 @@ while read -r _ sha _ _; do
   checked+="$sha "
   git worktree add --quiet --detach "$tmp/tree" "$sha" >&2 || exit 1
   # A commit from before scripts/check.sh is checked with the hook's own copy of it.
-  [[ -x "$tmp/tree/scripts/check.sh" ]] || cp "$hooks/../scripts/check.sh" "$tmp/tree/scripts/check.sh" || exit 1
+  if [[ ! -x "$tmp/tree/scripts/check.sh" ]]; then
+    mkdir -p "$tmp/tree/scripts" && cp "$hooks/../scripts/check.sh" "$tmp/tree/scripts/" || exit 1
+  fi
   "$tmp/tree/scripts/check.sh" >&2 </dev/null || { echo "pre-push: ${sha:0:7} is not pushed" >&2; exit 1; }
   git worktree remove --force "$tmp/tree"
 done
