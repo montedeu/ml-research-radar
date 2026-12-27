@@ -16,31 +16,25 @@ job=radar-collect
 pause=${RUN_JOB_PAUSE:-5}
 command -v jq >/dev/null || { echo "jq is not installed" >&2; exit 1; }
 
-# Entries arrive after the execution ends; "Container called exit" is the last of them.
-# A container that was killed never writes it.
+# Entries arrive after the execution ends, not strictly in order. The log is whole when it holds
+# "Container called exit" and a second read adds nothing; a killed container never writes that.
 print_log() {
   local filter="resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$1\""
-  local again="again: $0 --log $1" found= entries= read count before= settled=
+  local again="again: $0 --log $1" read state entries= before= whole=
   for _ in $(seq 15); do
-    found=$(gcloud logging read "$filter AND textPayload:\"Container called exit\"" \
-      --freshness=30d --limit=1 --format='value(textPayload)') || break
-    [[ -z "$found" ]] || break
-    sleep "$pause"
-  done
-  # The exit line may become readable before the lines above it: read until nothing is added.
-  for _ in $(seq 6); do
     read=$(gcloud logging read "$filter" --freshness=30d --order=asc --format=json) \
-      && count=$(jq length <<<"$read") || break
+      && state=$(jq -r '"\(length) \(any(.[]; .textPayload // "" | startswith("Container called exit")))"' <<<"$read") \
+      || break
     entries=$read
-    [[ "$count" != "$before" ]] || { settled=1; break; }
-    before=$count
+    [[ "$state" != "$before" || "$state" != *true ]] || { whole=1; break; }
+    before=$state
     sleep "$pause"
   done
   [[ -n "$entries" ]] || { echo "could not read the log; $again" >&2; return 3; }
-  jq -r '.[] | .textPayload // .jsonPayload.message // (.jsonPayload | select(.) | tojson)' \
-    <<<"$entries" || { echo "could not print the log; $again" >&2; return 3; }
-  [[ -n "$found" && -n "$settled" ]] \
-    || { echo "the end of the log may be missing; $again" >&2; return 3; }
+  jq -r '.[] | .textPayload // (.jsonPayload | select(.)
+      | if keys == ["message"] then .message else tojson end)' <<<"$entries" \
+    || { echo "could not print the log; $again" >&2; return 3; }
+  [[ -n "$whole" ]] || { echo "the end of the log may be missing; $again" >&2; return 3; }
 }
 
 if [[ "${1:-}" == --log ]]; then
