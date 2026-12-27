@@ -18,6 +18,9 @@ from research_radar.settings import EXTRACTION_MAX_OUTPUT_TOKENS, EXTRACTION_MOD
 
 LORA = ExtractionRequest("2511.00001", "Adapting a translator", "We fine-tune Llama with LoRA.")
 NO_REASONING = RequestConfig(reasoning=False, max_output_tokens=512)
+# The prompt_hash of the current run, number 6 of 24 December 2026. Change it together with
+# a new full run, not to make the test pass.
+FULL_RUN_REQUEST_HASH = "a6a3369ac35b13cf9ecd4173d6bf00e77d323f56c29d921664b448d9e787a11a"
 
 
 @pytest.fixture
@@ -70,6 +73,15 @@ def test_changed_system_prompt_stops_submit_to_an_old_run(connection, monkeypatc
         submit(connection, client, run_id, [LORA.arxiv_id])
     assert client.calls == []
     assert batch_count(connection) == 0
+
+
+def test_request_is_the_one_the_current_run_was_started_with():
+    assert hash_of(DEFAULT_CONFIG) == FULL_RUN_REQUEST_HASH, (
+        "запрос извлечения (промпт, шаблон, схема или параметры, в том числе из-за новой версии "
+        "anthropic или pydantic) отличается от запроса полного прогона 6: ежедневное извлечение "
+        "остановится с RunConfigMismatch, пока не сделан новый полный прогон (около $4.50, "
+        "запускает разработчик)"
+    )
 
 
 def test_changed_message_template_changes_the_hash(monkeypatch):

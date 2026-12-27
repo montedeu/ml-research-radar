@@ -130,6 +130,7 @@ git config core.hooksPath .githooks
 uv sync
 uv run pytest          # поднимает встроенный Postgres, сеть и облако не нужны
 uv run ruff check && uv run ruff format --check
+scripts/check.sh       # всё это сразу, тесты восемью частями сразу; хук pre-push запускает его перед пушем
 ```
 
 Локальный запуск против своей базы:
@@ -153,6 +154,12 @@ uv run alembic -c alembic.ini revision --rev-id 0002 -m "описание"
 
 ```bash
 ./scripts/provision.sh
+```
+
+Любая команда `radar` в облаке, с ожиданием конца и печатью журнала (платные команды платны и здесь):
+
+```bash
+CLOUDSDK_CORE_PROJECT=<проект> CLOUDSDK_RUN_REGION=europe-west1 scripts/run_job.sh measurements
 ```
 
 История собирается один раз, после первого деплоя (около 20 минут, лимит arXiv — запрос в три секунды):

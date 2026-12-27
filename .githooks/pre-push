@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Refuses a push whose checks fail: lint, format, tests (scripts/check.sh, about 12 s).
+# Enabled with: git config core.hooksPath .githooks
+zero='^0+$'
+pushes=0
+while read -r _ sha _ _; do
+  [[ "$sha" =~ $zero ]] && continue # deletes a remote branch
+  pushes=1
+  [[ "$sha" == "$(git rev-parse HEAD)" ]] \
+    || echo "pre-push: checking the files checked out here, not ${sha:0:7}" >&2
+done
+(( pushes )) || exit 0
+
+check="$(git rev-parse --show-toplevel)/scripts/check.sh"
+[[ -x "$check" ]] || { echo "pre-push: this branch has no scripts/check.sh, nothing checked" >&2; exit 0; }
+[[ -z "$(git status --porcelain)" ]] \
+  || echo "pre-push: uncommitted files are checked too; CI sees only the commit" >&2
+exec "$check" >&2
