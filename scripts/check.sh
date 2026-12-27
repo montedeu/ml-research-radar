@@ -42,7 +42,7 @@ mapfile -t files < <(find tests -name 'test_*.py' -o -name '*_test.py' | sort)
 for ((part = 0; part < parts; part++)); do
   own=()
   for ((i = part; i < ${#files[@]}; i += parts)); do own+=("${files[i]}"); done
-  uv run pytest -q --basetemp="$logs/part$part" "${own[@]}" >"$logs/$part" 2>&1 &
+  uv run pytest -q -p no:cacheprovider --basetemp="$logs/part$part" "${own[@]}" >"$logs/$part" 2>&1 &
   pids+=($!)
 done
 for part in "${!pids[@]}"; do
