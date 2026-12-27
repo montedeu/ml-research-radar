@@ -1,6 +1,6 @@
 # Coding standards
 
-Rules for the reviewer. Each one is a judgement call no automated check can make. Mechanical rules live in tooling instead: ruff lint and format checks on every edited Python file (`.claude/hooks/lint-on-edit.sh`), and the no-AI-attribution check on commit messages and PR descriptions (`scripts/check_no_agent_attribution.sh`, run by the `commit-msg` hook in `.githooks/` and the `attribution` CI job). A finding that tooling already reports is not a review finding.
+Rules for the reviewer. Each one is a judgement call no automated check can make. Mechanical rules live in tooling instead: ruff lint and format checks on every edited Python file (`.claude/hooks/lint-on-edit.sh`), and the no-AI-attribution check on commit messages and PR descriptions (`scripts/check_no_agent_attribution.sh`, run by the `commit-msg` hook in `.githooks/` and the `attribution` CI job), and lint, format and tests on the tip of every pushed ref (`scripts/check.sh`, run by the `pre-push` hook where `core.hooksPath` is set, and the `checks` CI job runs the same). A finding that tooling already reports is not a review finding.
 
 ## Docs state only what the developer decided
 
